@@ -1,0 +1,144 @@
+// Lyric parsing, word index and fuzzy matching. No browser APIs, so Node can test it.
+(function (root) {
+  const STOP = new Set(("the and you your that this with for but not are was were its it's i'm im i'll ill i've ive don't dont can't cant " +
+    "won't wont what when where who why how all just got get gonna wanna gotta yeah ooh oooh ohh whoa woah hey nah mmm uh huh ain't aint " +
+    "they them then than there their she her him his our out off into onto from have has had been being will would could should did does " +
+    "didn't doesn't isn't wasn't you're youre you've you'll we're we've we'll they're he's she's that's there's what's let's cause 'cause " +
+    "about some any too very now here more much one two like know make made say said see come came going goes went way down over " +
+    "let take took tell told give want need because every even ever never only own same such till until upon while also must " +
+    "well still back keep again always through before after around another these those which").split(" "));
+  // Fine for matching, but dull as a round word.
+  const DULL = new Set(("both since each other next without nothin nothing nobody something somewhere everything everybody til kinda really sure okay alright yes hoo " +
+    "jay lot ends comes stops gave knew put used having livin playin feelin sex under thing things once become found finally done mine enough " +
+    "better foreign stares cards south north peter guess asking turned holding turning coming killing trying dead hear find six two people " +
+    "can feel look looking looked think thinking right long little hard leave turn live lose show first stand run real pay control start seems maybe reason chance " +
+    "last end new times top low place feels care says stay please count sign along may many mean known try anything between above knows goin gon anybody anyone " +
+    "woo clear key sound string met heavy piece share workin wants stack mend talk calling takes saw standing help kind twice hit tried begin anymore matter movin " +
+    "felt three makes sometimes soon lead fall easy use understand today side good late watch forget scene years rise breakin loves myself someone").split(" "));
+  const tokens = s => (s.toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[\u2018\u2019`]/g, "'")
+    .replace(/\([^)]*\)/g, " ").match(/[a-z0-9']+/g) || []).map(w => w.replace(/^'+|'+$/g, "")).filter(Boolean);
+
+  function parseLrc(lrc) {
+    const lines = [];
+    for (const row of lrc.split("\n")) {
+      const stamps = [...row.matchAll(/\[(\d+):(\d+(?:\.\d+)?)\]/g)];
+      const text = row.replace(/\[[^\]]*\]/g, "").trim();
+      for (const m of stamps) lines.push({ t: +m[1] * 60 + +m[2], text });
+    }
+    return lines.sort((a, b) => a.t - b.t);
+  }
+  // Community lyric files vary in quality. Drop ones that run past the end of the song, stay close
+  // to the video length, then take the file whose line times agree best with the others.
+  function pickRecord(list, want) {
+    const med = a => a.sort((x, y) => x - y)[a.length >> 1];
+    let c = list.map(r => ({ dur: r.duration, lrc: r.syncedLyrics, lines: parseLrc(r.syncedLyrics).filter(l => tokens(l.text).length) }))
+      .filter(r => r.lines.length > 8 && r.lines[r.lines.length - 1].t <= r.dur + 2);
+    if (!c.length) return null;
+    want = want || med(c.map(r => r.dur));
+    const near = Math.min(...c.map(r => Math.abs(r.dur - want)));
+    c = c.filter(r => Math.abs(r.dur - want) <= near + 2);
+    const maps = c.map(r => { const o = new Map(); for (const l of r.lines) { const k = tokens(l.text).join(" "); if (!o.has(k)) o.set(k, l.t); } return o; });
+    c.forEach((r, i) => {
+      const d = []; for (const [k, t] of maps[i]) { const ts = maps.filter(x => x.has(k)).map(x => x.get(k)); if (ts.length > 2) d.push(Math.abs(t - med(ts))); }
+      r.err = d.length ? med(d) : 5;
+    });
+    c.sort((x, y) => x.err - y.err || y.lines.length - x.lines.length);
+    return { lrc: c[0].lrc, dur: c[0].dur, err: c[0].err, votes: c.length };
+  }
+  // Flat list of words, each with an estimated time inside its line.
+  function timedWords(lines) {
+    const out = [];
+    lines.forEach((l, li) => {
+      const ws = tokens(l.text);
+      const gap = li + 1 < lines.length ? lines[li + 1].t - l.t : 4;
+      const span = Math.min(gap, ws.length * 0.55 + 0.6);
+      ws.forEach((w, i) => out.push({ w, line: li, t: l.t + span * i / ws.length, end: l.t + span * (i + 1) / ws.length }));
+    });
+    return out;
+  }
+  function editDistance(a, b) {
+    let p = Array.from({ length: b.length + 1 }, (_, i) => i);
+    for (let i = 1; i <= a.length; i++) {
+      const c = [i];
+      for (let j = 1; j <= b.length; j++) c[j] = Math.min(p[j] + 1, c[j - 1] + 1, p[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      p = c;
+    }
+    return p[b.length];
+  }
+  const norm = w => w.replace(/'/g, "").replace(/in$/, "ing").replace(/^(.{3,})s$/, "$1");
+  function similar(a, b) {
+    a = norm(a); b = norm(b);
+    if (a === b) return 1;
+    const n = Math.max(a.length, b.length);
+    if (n < 4) return 0;
+    const s = 1 - editDistance(a, b) / n;
+    return s >= 0.7 ? s : 0;
+  }
+  const hasWord = (song, word) => { const t = norm(word); return song.words.some(x => norm(x.w) === t); };
+
+  function wordIndex(songs) {
+    const idx = new Map();
+    for (const s of songs) for (const w of new Set(s.words.map(x => x.w))) {
+      if (w.length < 3 || w.includes("'") || /\d/.test(w) || STOP.has(w) || DULL.has(w)) continue;
+      if (!idx.has(w)) idx.set(w, []);
+      idx.get(w).push(s);
+    }
+    return idx;
+  }
+
+  // Every lyric word gets a number, so each heard word is compared with each distinct lyric word only once.
+  const vocab = new Map(), vocabWords = [], weights = [], simRows = new Map();
+  function wordId(w) {
+    let id = vocab.get(w);
+    if (id === undefined) { id = vocabWords.length; vocab.set(w, id); vocabWords.push(w); weights.push(STOP.has(w) || w.length < 3 ? 0.6 : 1); }
+    return id;
+  }
+  function simRow(h) { // similarity of one heard word to every lyric word, filled in as needed (-1 = not computed yet)
+    let row = simRows.get(h);
+    if (!row || row.length < vocabWords.length) {
+      const grown = new Float64Array(vocabWords.length + 500).fill(-1); if (row) grown.set(row);
+      if (simRows.size > 2000) simRows.clear();
+      simRows.set(h, row = grown);
+    }
+    return row;
+  }
+  // The part of a song close enough to the round's word to count: two lines either side. Kept per song.
+  function windowOf(song, word) {
+    const c = song.win; if (c && c.word === word && c.words === song.words) return c;
+    const W = song.words, target = norm(word), keep = new Set();
+    for (const x of W) if (norm(x.w) === target) for (let l = x.line - 2; l <= x.line + 2; l++) keep.add(l);
+    const at = []; W.forEach((x, k) => { if (keep.has(x.line)) at.push(k); });
+    return song.win = { word, words: W, at, ids: at.map(k => wordId(W[k].w)), joined: at.map((k, n) => n > 0 && at[n - 1] === k - 1) };
+  }
+  // Local alignment of what was heard against that part of the lyrics.
+  function matchSong(song, heard, word) {
+    const W = song.words, { at, ids, joined } = windowOf(song, word), n = at.length, rows = heard.map(simRow);
+    let ps = new Float64Array(n), ph = new Uint8Array(n), pt = new Uint8Array(n), cs = new Float64Array(n), ch = new Uint8Array(n), ct = new Uint8Array(n);
+    let score = 0, hits = 0, strong = 0, end = -1, heardEnd = 0; // a cell score of 0 means "nothing aligned here"
+    for (let i = 0; i < heard.length; i++) {
+      const row = rows[i];
+      for (let j = 0; j < n; j++) {
+        const id = ids[j]; let s = row[id]; if (s < 0) s = row[id] = similar(heard[i], vocabWords[id]);
+        const d = joined[j] ? ps[j - 1] : 0; let v = 0, h = 0, t = 0, hit = false;
+        if (s) { v = d + s * weights[id]; h = (d ? ph[j - 1] : 0) + 1; t = (d ? pt[j - 1] : 0) + (weights[id] === 1 ? 1 : 0); hit = true; }
+        else if (d > 0.5) { v = d - 0.5; h = ph[j - 1]; t = pt[j - 1]; }
+        if (ps[j] - 0.4 > v) { v = ps[j] - 0.4; h = ph[j]; t = pt[j]; hit = false; }
+        if (joined[j] && cs[j - 1] - 0.4 > v) { v = cs[j - 1] - 0.4; h = ch[j - 1]; t = ct[j - 1]; hit = false; }
+        cs[j] = v; ch[j] = h; ct[j] = t;
+        // On a tie: the earliest place in the song.
+        if (hit && v > score + 1e-9) { score = v; hits = h; strong = t; end = at[j]; heardEnd = i; }
+      }
+      [ps, cs] = [cs, ps]; [ph, ch] = [ch, ph]; [pt, ct] = [ct, pt];
+    }
+    return end < 0 ? null : { song, score, hits, strong, time: W[end].end, line: W[end].line, lag: heard.length - 1 - heardEnd };
+  }
+  function findMatch(songs, text, word) {
+    const heard = tokens(text).slice(-24);
+    const ranked = songs.map(s => matchSong(s, heard, word)).filter(Boolean).sort((a, b) => b.score - a.score);
+    const top = ranked[0], margin = top ? top.score - (ranked[1] ? ranked[1].score : 0) : 0;
+    const ok = !!top && top.hits >= 3 && top.strong >= 1 && top.score >= 2.1 && margin >= 0.6;
+    return { ok, top, margin, ranked };
+  }
+  const api = { STOP, tokens, parseLrc, pickRecord, timedWords, similar, hasWord, wordIndex, findMatch, norm };
+  if (typeof module !== "undefined") module.exports = api; else root.Match = api;
+})(this);
