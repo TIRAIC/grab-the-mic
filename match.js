@@ -7,6 +7,12 @@
     "about some any too very now here more much one two like know make made say said see come came going goes went way down over " +
     "let take took tell told give want need because every even ever never only own same such till until upon while also must " +
     "well still back keep again always through before after around another these those which").split(" "));
+  for (const w of ("без беше бил била било били бих ви вас ваш все всеки всичко всички всяка във вече ги го да дали де до докато дори един една едно едни ето за защо защото " +
+    "зад заради из или им има имам имаш имат има искам искаш иска как какво какъв каква като кога когато което които кой който коя която към ли ме между мен мене ми мога може можеш " +
+    "мой моя моят мое мои моята моето моите му на над нали нас наш не него нея ней неин неговата нещо ни ние нито никой никога нищо нима но няма нямам нямаш някой някога някъде " +
+    "обаче около от отново ох ах ех ей хей под после пред през при просто само сам сама са се сега си сме сте съм със след така такъв такава там те теб тебе тези ти то това този тази той " +
+    "тогава толкова точно тук тя тях твой твоя твоят твое твои твоята твоето твоите ще щеше щом що аз ама ако ала бе бъде бъда бъдеш вие в с к о у и а я е по пак още " +
+    "много малко къде накъде откъде оттук нека недей оу йе йеа ооо ааа ла на-на свой своя свои себе щях").split(" ")) STOP.add(w);
   // Fine for matching, but dull as a round word.
   const DULL = new Set(("both since each other next without nothin nothing nobody something somewhere everything everybody til kinda really sure okay alright yes hoo " +
     "jay lot ends comes stops gave knew put used having livin playin feelin sex under thing things once become found finally done mine enough " +
@@ -14,9 +20,20 @@
     "can feel look looking looked think thinking right long little hard leave turn live lose show first stand run real pay control start seems maybe reason chance " +
     "last end new times top low place feels care says stay please count sign along may many mean known try anything between above knows goin gon anybody anyone " +
     "woo clear key sound string met heavy piece share workin wants stack mend talk calling takes saw standing help kind twice hit tried begin anymore matter movin " +
+    "" + // Bulgarian
+    "друг друга друго други дума знам знаеш знае зная кажи каза казва казваш казах трябва стига идва идвам идваш дойде дойди ела хайде виж вижда виждам виждаш видях гледам гледаш гледа гледай " +
+    "остана останах остави оставаш остане остава правя правиш прави направи давай дай дам даде взе взех вземи вземе става стана стане станал мисля мислиш мисли търся търсиш търси чувам чуваш чуй чуе " +
+    "чака чакам чакаш чакай тръгна тръгвам отиде отивам върви върна върни бях бяхме бяха всъщност почти нещата няколко първи първа първо пъти път нов нова ново стар голям голяма край двама двете две три " +
+    "сякаш може-би всичките цял цяла цяло цели целия добре лошо лесно трудно бързо даже дето нищото някак никак никой никого всекиго кого чие нито отдавна винаги навсякъде горе долу вътре навън " +
+    "най колко както моля повече другите другата каквото вместо където неща мойта преди десет тука тия пет пък кат колкото значи щото чак дано също въпреки следващ тая тоя такива твойта съвсем два две сто хиляди " +
+    "кара караш дава носи прилича случи взимам взимат ставам направя правим пази мина минах говори говорят съня също накрая бъди бъдем бъда пише кажеш кажа каже струва случайно излизам намирам обещавам яко гадно " +
+    "гъз гъза трева майната дрогиран мръсна мръсница ебе еба секс кур путка путката путки лайно курвенца лайненца хуйчо fuck bitch shit " +
+    "искаме искал искала имаше имал имала нямаше мога могат можем мойто твойто този онзи онази онова тъй тъкмо затова понякога веднъж пусни хвана хвани държа държи пада падна " +
     "felt three makes sometimes soon lead fall easy use understand today side good late watch forget scene years rise breakin loves myself someone").split(" "));
-  const tokens = s => (s.toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[\u2018\u2019`]/g, "'")
-    .replace(/\([^)]*\)/g, " ").match(/[a-z0-9']+/g) || []).map(w => w.replace(/^'+|'+$/g, "")).filter(Boolean);
+  const tokens = s => (s.toLowerCase().normalize("NFKD").replace(/([a-z])[\u0300-\u036f]+/g, "$1").normalize("NFC").replace(/[\u2018\u2019`]/g, "'")
+    .replace(/\([^)]*\)/g, " ").match(/[a-z0-9а-яѝ']+/g) || []).map(w => w.replace(/^'+|'+$/g, "")).filter(Boolean);
+
+  const isBg = w => /[а-я]/i.test(w);
 
   function parseLrc(lrc) {
     const lines = [];
@@ -65,7 +82,8 @@
     }
     return p[b.length];
   }
-  const norm = w => w.replace(/'/g, "").replace(/in$/, "ing").replace(/^(.{3,})s$/, "$1");
+  // Counts as the same word: dancin/dancing, star/stars, and in Bulgarian with or without the article (сърце/сърцето).
+  const norm = w => isBg(w) ? w.replace(/^(.{4,})(та|то|те|ът|ят)$/, "$1") : w.replace(/'/g, "").replace(/in$/, "ing").replace(/^(.{3,})s$/, "$1");
   function similar(a, b) {
     a = norm(a); b = norm(b);
     if (a === b) return 1;
@@ -139,6 +157,6 @@
     const ok = !!top && top.hits >= 3 && top.strong >= 1 && top.score >= 2.1 && margin >= 0.6;
     return { ok, top, margin, ranked };
   }
-  const api = { STOP, tokens, parseLrc, pickRecord, timedWords, similar, hasWord, wordIndex, findMatch, norm };
+  const api = { STOP, isBg, tokens, parseLrc, pickRecord, timedWords, similar, hasWord, wordIndex, findMatch, norm };
   if (typeof module !== "undefined") module.exports = api; else root.Match = api;
 })(this);

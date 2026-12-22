@@ -13,7 +13,8 @@ let locked = store.get("locked", {}), micLocked = store.get("micLocked", false);
 const saveSongs = () => store.set("songs", songs.map(({ artist, title, yt, pop }) => ({ artist, title, yt, pop })));
 let host = store.get("host", false), pack = store.get("pack", "all"), mode = store.get("mode", "classic");
 const hipster = () => mode === "hipster", isStarter = s => s.yt in POPULARITY;
-const inPack = s => pack === "all" || !isStarter(s) || (pack === "rock") === ROCK.has(s.artist); // songs people add are in every pack
+const packOf = s => FOLK_ARTISTS.has(s.artist) ? "folk" : BG_ARTISTS.has(s.artist) ? "bg" : ROCK.has(s.artist) ? "rock" : "hits";
+const inPack = s => pack === "all" || !isStarter(s) || pack === packOf(s); // songs people add are in every pack
 const popOf = s => isStarter(s) ? POPULARITY[s.yt] * 1000 : s.pop;
 async function rate(s) { try { const r = await Rarity.find(s.title, s.artist); if (r.length) { s.pop = r[0].rank; saveSongs(); } } catch {} }
 async function loadLyrics(s) {
@@ -171,14 +172,16 @@ function joinHeard(list) {
   if (!android) return list.join(" ");
   let out = ""; for (const x of list) { const t = x.trim(), a = out.toLowerCase(), b = t.toLowerCase(); if (b.startsWith(a)) out = t; else if (!a.endsWith(b)) out += " " + t; } return out;
 }
-const mic = { want: false, rec: null, from: 0, count: 0,
+const LANG_BG = "bg-BG", langFor = text => Match.isBg(text || "") ? LANG_BG : "en-US";
+const mic = { want: false, rec: null, lang: "en-US", from: 0, count: 0,
   aborts: 0,
-  start() { if (!SR || this.want) return; this.want = true; this.aborts = 0; micChannel.postMessage("claim"); this.spawn(); },
+  start(lang = "en-US") { // the browser listens in one language at a time, so a new language needs a restart
+    if (!SR || (this.want && lang === this.lang)) return; if (this.want) this.stop(); this.lang = lang; this.want = true; this.aborts = 0; micChannel.postMessage("claim"); this.spawn(); },
   spawn() {
-    const r = this.rec = new SR(); r.continuous = r.interimResults = true; r.lang = "en-US"; r.maxAlternatives = 3; this.from = this.count = 0;
+    const r = this.rec = new SR(); r.continuous = r.interimResults = true; r.lang = this.lang; r.maxAlternatives = 3; this.from = this.count = 0;
     r.onresult = e => { if (r !== this.rec) return; this.aborts = 0; this.count = e.results.length; const parts = [...e.results].slice(this.from); if (!parts.length) return;
       const texts = [0, 1, 2].map(i => joinHeard(parts.map(p => (p[i] || p[0]).transcript))); hear([...new Set(texts)]); };
-    r.onerror = e => { if (e.error === "not-allowed" || e.error === "service-not-allowed") { this.want = false; this.blocked = true; say("The microphone is blocked. Allow it in the browser, or type the line."); } else if (e.error === "aborted" && r === this.rec) { if (++this.aborts >= 3) say("The microphone keeps being cut off. Close other tabs or apps that are listening."); } else if (e.error === "network") say("Speech recognition needs an internet connection."); };
+    r.onerror = e => { if (e.error === "not-allowed" || e.error === "service-not-allowed") { this.want = false; this.blocked = true; say("The microphone is blocked. Allow it in the browser, or type the line."); } else if (e.error === "aborted" && r === this.rec) { if (++this.aborts >= 3) say("The microphone keeps being cut off. Close other tabs or apps that are listening."); } else if (e.error === "language-not-supported") { this.want = false; say("This device cannot listen in Bulgarian. Sing it, then tap Correct or Wrong."); } else if (e.error === "network") say("Speech recognition needs an internet connection."); };
     r.onend = () => { if (this.want && r === this.rec) setTimeout(() => this.want && this.spawn(), 150); };
     try { r.start(); } catch {}
   },
@@ -205,7 +208,7 @@ function micCheck(then) {
   const l = line(s), word = strong(l)[0], start = Math.max(0, l.t + offsetOf(s));
   show("Quick mic check", "Turn your volume up. You will sing one line, and the song should join in.", [btn("Start mic check", listen, "", "go"), skip]);
   function listen() {
-    mic.stop(); stopAll(); prepare(s, start); mic.start();
+    mic.stop(); stopAll(); prepare(s, start); mic.start(langFor(l.text));
     show(`Sing: “${l.text}”`, `${s.title}, ${s.artist}`, [skip]);
     c.hear = (texts, typed) => {
       note.textContent = "Heard: " + texts[0].split(" ").slice(-12).join(" "); clearTimeout(c.hint);
@@ -280,6 +283,7 @@ function ui(msg, buttons) {
 const PHASE_SONG = () => G.won ? G.won.song : G.named;
 addEventListener("resize", () => { if (!$("game").hidden) fitWord(); });
 document.fonts?.ready.then(() => { if (!$("game").hidden) fitWord(); });
+document.fonts?.addEventListener?.("loadingdone", () => { if (!$("game").hidden) fitWord(); }); // the Cyrillic font arrives with the first Bulgarian word
 for (const t of ["A", "B"]) $("zone" + t).onclick = () => { $("zone" + t).blur(); if (G.phase === "grab") { navigator.vibrate?.(60); grab(t); } };
 function confetti(colors, n) {
   if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
@@ -300,12 +304,12 @@ async function stayAwake() { try { wake = await navigator.wakeLock?.request("scr
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && !$("game").hidden) stayAwake(); });
 async function newRound() {
   clearInterval(timer); stopAll(); G.phase = "loading"; G.won = G.named = G.prize = null; G.cheered = false; G.team = null; G.tried = []; G.word = G.next || pickWord(); G.next = ""; G.used.add(G.word);
-  $("word").textContent = ""; $("heard").textContent = ""; ui("Finding the next word…", []); if (!touch) mic.start(); const w = G.word;
+  $("word").textContent = ""; $("heard").textContent = ""; ui("Finding the next word…", []); if (!touch) mic.start(langFor(G.word)); const w = G.word;
   await enoughReady(preload(w)); if (G.word !== w || G.phase !== "loading") return;
   if (!candidates(w).length) return newRound(); // every video for it turned out to be blocked
   G.phase = "ready"; ui(touch ? "Put the phone between you. Hands off!" : "One player from each team. Hands off the mic!", [btn("Show the word", reveal, "Space", "go"), btn("Quit", quit)]);
 }
-function reveal() { G.phase = "grab"; G.warmed = 0; mic.start(); mic.mark(); $("word").textContent = G.word; ui("", [btn("Skip word", newRound, "N")]); }
+function reveal() { G.phase = "grab"; G.warmed = 0; mic.start(langFor(G.word)); mic.mark(); $("word").textContent = G.word; ui("", [btn("Skip word", newRound, "N")]); }
 function grab(t) {
   G.phase = "sing"; G.team = t; G.tried.push(t); mic.mark(); $("heard").textContent = "";
   ui(teamName(t) + ", sing it!", [btn(touch ? "Correct" : "Correct, song not in the list", () => win(null), "P"), btn("Wrong", miss, "X")]);
@@ -343,7 +347,7 @@ function warm(ranked) {
 // The song starts as soon as a line is recognised, even if nobody pressed A or L; then we ask who sang.
 async function win(m, delay, typed) {
   if (!m && hipster()) return askSong();
-  const at = performance.now(); clearInterval(timer); mic.stop(); G.phase = "playing"; G.won = m; G.prize = m && hipster() ? Rarity.tier(popOf(m.song)) : { points: 1 };
+  const at = performance.now(); clearInterval(timer); mic.stop(); G.phase = "playing"; G.won = m; G.prize = m && hipster() ? Rarity.tier(popOf(m.song), !isStarter(m.song) && Match.isBg(m.song.title + m.song.artist)) : { points: 1 };
   if (G.team) award(G.team); else showWin();
   if (!m) return;
   G.shift = 0; G.typed = typed; G.song = m.song;
@@ -357,7 +361,7 @@ const goal = () => Math.max(1, +$("goal").value || GOALS[mode]);
 function askSong() {
   clearInterval(timer); mic.stop(); G.phase = "ask"; $("askTitle").value = $("askArtist").value = ""; $("heard").textContent = ""; askChoices("What song was that?", []); $("askTitle").focus();
 }
-function askChoices(text, buttons) { ui(text, [...buttons, btn("It was wrong", () => { mic.start(); G.phase = "sing"; miss(); })]); }
+function askChoices(text, buttons) { ui(text, [...buttons, btn("It was wrong", () => { mic.start(langFor(G.word)); G.phase = "sing"; miss(); })]); }
 function namedSong(song, prize) { G.phase = "playing"; G.named = song; G.prize = prize; award(G.team); }
 $("ask").onsubmit = async e => {
   e.preventDefault(); const title = $("askTitle").value.trim(), artist = $("askArtist").value.trim(), w = G.word, id = G.asked = {}; if (!title) return;
@@ -365,7 +369,7 @@ $("ask").onsubmit = async e => {
   try { list = await Rarity.find(title, artist); } catch { failed = true; }
   if (G.phase !== "ask" || G.word !== w || G.asked !== id) return;
   const typed = { title, artist };
-  if (list.length) return askChoices("Which one was it?", list.slice(0, 3).map(x => btn(`${x.title}, ${x.artist}`, () => namedSong(x, Rarity.tier(x.rank)), "", "pick")));
+  if (list.length) return askChoices("Which one was it?", list.slice(0, 3).map(x => btn(`${x.title}, ${x.artist}`, () => namedSong(x, Rarity.tier(x.rank, Match.isBg(G.word))), "", "pick")));
   askChoices(failed ? "The lookup did not answer. You decide:" : "Not found. Check the spelling, or you decide:", [btn("Nobody else knows it: 100", () => namedSong(typed, Rarity.tier(1)), "", "pick"), btn("Others know it too: 30", () => namedSong(typed, Rarity.UNKNOWN), "", "pick")]);
 };
 function showWin() {

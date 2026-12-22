@@ -3,8 +3,10 @@
   const TIERS = [ // popularity below this, points, name
     [500000, 100, "Never heard of it"], [680000, 85, "Deep cut"], [780000, 60, "Rare find"],
     [850000, 30, "Fan favourite"], [900000, 15, "Radio hit"], [Infinity, 10, "Everyone knows it"]];
+  // Bulgarian songs are far less played worldwide, so songs looked up in a Bulgarian round have their own limits.
+  const BG_LIMITS = [30000, 60000, 100000, 150000, 200000, Infinity];
   const UNKNOWN = { points: 30, name: "Rarity unknown", known: false };
-  const tier = rank => { if (!(rank > 0)) return UNKNOWN; const [, points, name] = TIERS.find(t => rank < t[0]); return { points, name, known: true }; };
+  const tier = (rank, bg) => { if (!(rank > 0)) return UNKNOWN; const [, points, name] = TIERS.find((t, i) => rank < (bg ? BG_LIMITS[i] : t[0])); return { points, name, known: true }; };
   const plain = s => s.replace(/\s*[\[(][^\])]*[\])]\s*/g, " ").trim() || s;
   const norm = s => plain(s).toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/ - .*$/, "").replace(/&/g, "and").replace(/[^\p{L}\p{N}]/gu, "");
   const near = (a, b) => !!a && !!b && (a.includes(b) || b.includes(a));
