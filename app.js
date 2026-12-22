@@ -240,8 +240,10 @@ function candidates(w) {
   candCache = { key, list: scored.map(x => x[1]) }; return candCache.list;
 }
 const firstTime = (s, w) => { const x = s.words.find(x => Match.norm(x.w) === Match.norm(w)); return Math.max(0, s.lines[x.line].t + offsetOf(s)); };
+const examples = w => [...candidates(w)].sort((a, b) => (popOf(b) || 0) - (popOf(a) || 0)); // best known first
 function preload(w) {
-  const next = candidates(w).slice(0, PRELOAD);
+  const next = candidates(w).slice(0, PRELOAD), best = examples(w)[0];
+  if (best && !next.includes(best)) next[next.length - 1] = best; // ready to play if nobody gets the word
   // Players left over from earlier rounds make YouTube stall, so keep only the ones this word needs.
   for (const id of [...pool.keys()]) if (!next.some(s => s.yt === id)) drop(id);
   return next.map(s => prepare(s, firstTime(s, w)));
@@ -259,14 +261,14 @@ function clock(sec, done) { clearInterval(timer); const end = performance.now() 
 // Make the word as large as its space allows.
 function fitWord() {
   const p = G.phase, box = $("word").parentElement.clientWidth, tall = innerHeight > innerWidth;
-  const max = p === "playing" ? 44 : p === "sing" ? 64 : p === "grab" ? (tall ? innerHeight * 0.13 : innerHeight * 0.34) : 72;
+  const max = p === "playing" || (p === "over" && G.named) ? 44 : p === "sing" ? 64 : p === "grab" ? (tall ? innerHeight * 0.13 : innerHeight * 0.34) : 72;
   for (const el of [$("word"), $("word2")]) { el.textContent = $("word").textContent; el.style.fontSize = "100px"; const w = el.offsetWidth; el.style.fontSize = Math.max(20, Math.min(max, 100 * box / w * 0.97)) + "px"; }
 }
 function ui(msg, buttons) {
-  const g = $("game"), p = G.phase, m = p === "playing" && G.won; g.dataset.phase = p;
+  const g = $("game"), p = G.phase, m = p === "playing" && G.won; g.dataset.phase = p === "over" && G.named ? "playing" : p; // the example uses the same layout as a win
   if (G.team) g.dataset.team = G.team; else delete g.dataset.team; delete g.dataset.win;
   $("msg").textContent = msg; $("ctl").replaceChildren(...buttons);
-  const sung = p === "playing" && PHASE_SONG(); $("song").hidden = !sung; if (sung) { const b = document.createElement("b"); b.textContent = sung.title; $("song").replaceChildren(b, sung.artist); }
+  const sung = (p === "playing" || p === "over") && PHASE_SONG(); $("song").hidden = !sung; if (sung) { const b = document.createElement("b"); b.textContent = sung.title; $("song").replaceChildren(b, sung.artist); }
   $("prize").hidden = !(p === "playing" && hipster() && G.prize); if (!$("prize").hidden) { $("prize").textContent = G.prize.name; $("prize").dataset.points = G.prize.points; }
   $("ask").hidden = p !== "ask";
   $("typed").hidden = p !== "sing" || (touch && SR && isSecureContext && !mic.blocked); // no time to type on a phone unless the mic is out
@@ -310,7 +312,19 @@ function grab(t) {
   clock(Math.max(4, +$("secs").value || 10), miss);
 }
 function miss() { if (G.phase !== "sing") return; const o = other(G.team); if (!G.tried.includes(o)) return grab(o);
-  clearInterval(timer); G.phase = "over"; G.team = null; ui("Nobody got it.", [btn("Next word", newRound, "N", "go")]); }
+  clearInterval(timer); mic.stop(); G.phase = "over"; G.team = null; overUi("Nobody got it."); playExample(); }
+const overUi = t => ui(t, [btn("Next word", newRound, "N", "go")]);
+// Nobody got it: play the best-known song with the word, from the line that has it.
+async function playExample() {
+  const w = G.word, on = () => G.phase === "over" && G.word === w;
+  for (const s of examples(w).slice(0, 4)) {
+    if (s.blocked) continue; const from = Math.max(0, firstTime(s, w) - 0.5), e = prepare(s, from);
+    const ok = await e.ready; if (!on()) return; if (!ok || s.blocked) continue;
+    G.named = s; overUi("Nobody got it. You could have sung:"); $("heard").textContent = "";
+    const t0 = performance.now(); if (await joinAt(s, () => from + (performance.now() - t0) / 1000) || !on()) return;
+    G.named = null; overUi("Nobody got it.");
+  }
+}
 function hear(texts, typed) {
   if (checking) return checking.hear?.(texts, typed);
   if (G.phase !== "sing" && G.phase !== "grab") return; if (!typed) $("heard").textContent = "Heard: " + texts[0].split(" ").slice(-12).join(" ");
