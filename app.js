@@ -42,12 +42,15 @@ rec = known ? { lrc: list[0].syncedLyrics, dur: list[0].duration } : Match.pickR
   } catch (e) { s.status = "Unavailable: " + e.message; }
 }
 // Loads the chosen pack: saved lyrics first, then the rest in random order so an early start has a mix.
+// With a large library, each visit downloads only some new lyrics; they are saved, so the choice grows every time.
+const NEW_LYRICS = 200;
 let loading = false;
 async function loadAll() {
-  if (loading) return; loading = true;
+  if (loading) return; loading = true; const fetched = {};
   for (let n = 1; ; n++) {
     const todo = songs.filter(s => inPack(s) && !s.words && !s.tried); if (!todo.length) break;
-    const s = todo.find(s => localStorage.getItem("lyrics3:" + s.yt)) || todo[Math.random() * todo.length | 0]; s.tried = true;
+    const saved = todo.find(s => localStorage.getItem("lyrics3:" + s.yt)), s = saved || todo[Math.random() * todo.length | 0];
+    if (!saved && (fetched[pack] = (fetched[pack] || 0) + 1) > NEW_LYRICS) break; s.tried = true;
     await loadLyrics(s); if (n % 10 === 0) { renderSongs(); reindex(); }
   }
   loading = false; renderSongs(); reindex();
