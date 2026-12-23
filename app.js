@@ -268,7 +268,7 @@ function micCheck(then) {
     show(`Sing: “${l.text}”`, `${s.title}, ${s.artist}`, [skip]);
     c.hear = (texts, typed) => {
       note.textContent = "Heard: " + texts[0].split(" ").slice(-12).join(" "); clearTimeout(c.hint);
-      const m = texts.map(t => Match.findMatch([s], t, word)).filter(x => x.ok).sort((a, b) => b.top.score - a.top.score)[0]; if (m) join(m.top, typed ? 0 : micDelay + m.top.lag * 0.35);
+      const m = texts.map(t => Match.findMatch([s], t, word, true)).filter(x => x.ok).sort((a, b) => b.top.score - a.top.score)[0]; if (m) join(m.top, typed ? 0 : micDelay + m.top.lag * 0.35);
     };
     c.hint = setTimeout(() => { if (checking === c && c.hear && !mic.blocked) note.textContent = "Nothing heard yet. Allow the microphone if the browser asks, and sing close to it."; }, 9000);
   }
@@ -399,7 +399,7 @@ async function newRound() {
 function reveal() { G.phase = "grab"; G.shown = performance.now(); G.warmed = 0; mic.start(langFor(G.word)); mic.mark(); $("word").textContent = G.word; grabUi(); hintTimer(); }
 const grabUi = () => ui("", [...(G.hints < 2 ? [btn("Hint", hint, "H")] : []), btn("Skip word", newRound, "N")]);
 // Stuck? First the artist of the best-known song with the word, then its title. They also come by themselves.
-const HINT_AFTER = 8; let hintClock = 0;
+const HINT_AFTER = 60; let hintClock = 0;
 function hintTimer() { clearTimeout(hintClock); if (G.phase === "grab" && G.hints < 2) hintClock = setTimeout(() => { if (G.phase === "grab") hint(); }, HINT_AFTER * 1000); }
 function addHint() { G.hinted = G.hinted && !G.hinted.blocked ? G.hinted : candidates(G.word)[0] || null; if (G.hinted && G.hints < 2) G.hints++; }
 function hint() { if (G.phase !== "grab") return; addHint(); grabUi(); hintTimer(); }

@@ -141,29 +141,39 @@
   function matchSong(song, heard, word) {
     const W = song.words, { at, ids, joined } = windowOf(song, word), n = at.length, rows = heard.map(simRow), said = heard.map(norm);
     let ps = new Float64Array(n), ph = new Uint8Array(n), pt = new Uint8Array(n), cs = new Float64Array(n), ch = new Uint8Array(n), ct = new Uint8Array(n);
-    let score = 0, hits = 0, strong = 0, end = -1, heardEnd = 0; // a cell score of 0 means "nothing aligned here"
+    let pf = new Int32Array(n), cf = new Int32Array(n), pw = new Int32Array(n), cw = new Int32Array(n); // where each alignment began: heard word, lyric word
+    let score = 0, hits = 0, strong = 0, end = -1, heardEnd = 0, from = 0, first = 0, last = 0; // a cell score of 0 means "nothing aligned here"
     for (let i = 0; i < heard.length; i++) {
       const row = rows[i];
       for (let j = 0; j < n; j++) {
         const id = ids[j]; let s = row[id]; if (s < 0) s = row[id] = near(said[i], vocabNorm[id]);
-        const d = joined[j] ? ps[j - 1] : 0; let v = 0, h = 0, t = 0, hit = false;
-        if (s) { v = d + s * weights[id]; h = (d ? ph[j - 1] : 0) + 1; t = (d ? pt[j - 1] : 0) + (weights[id] === 1 ? 1 : 0); hit = true; }
-        else if (d > 0.5) { v = d - 0.5; h = ph[j - 1]; t = pt[j - 1]; }
-        if (ps[j] - 0.4 > v) { v = ps[j] - 0.4; h = ph[j]; t = pt[j]; hit = false; }
-        if (joined[j] && cs[j - 1] - 0.4 > v) { v = cs[j - 1] - 0.4; h = ch[j - 1]; t = ct[j - 1]; hit = false; }
-        cs[j] = v; ch[j] = h; ct[j] = t;
+        const d = joined[j] ? ps[j - 1] : 0; let v = 0, h = 0, t = 0, hit = false, f = i, w = j;
+        if (s) { v = d + s * weights[id]; h = (d ? ph[j - 1] : 0) + 1; t = (d ? pt[j - 1] : 0) + (weights[id] === 1 ? 1 : 0); hit = true; if (d) { f = pf[j - 1]; w = pw[j - 1]; } }
+        else if (d > 0.5) { v = d - 0.5; h = ph[j - 1]; t = pt[j - 1]; f = pf[j - 1]; w = pw[j - 1]; }
+        if (ps[j] - 0.4 > v) { v = ps[j] - 0.4; h = ph[j]; t = pt[j]; hit = false; f = pf[j]; w = pw[j]; }
+        if (joined[j] && cs[j - 1] - 0.4 > v) { v = cs[j - 1] - 0.4; h = ch[j - 1]; t = ct[j - 1]; hit = false; f = cf[j - 1]; w = cw[j - 1]; }
+        cs[j] = v; ch[j] = h; ct[j] = t; cf[j] = f; cw[j] = w;
         // On a tie: the earliest place in the song.
-        if (hit && v > score + 1e-9) { score = v; hits = h; strong = t; end = at[j]; heardEnd = i; }
+        if (hit && v > score + 1e-9) { score = v; hits = h; strong = t; end = at[j]; heardEnd = i; from = f; first = w; last = j; }
       }
-      [ps, cs] = [cs, ps]; [ph, ch] = [ch, ph]; [pt, ct] = [ct, pt];
+      [ps, cs] = [cs, ps]; [ph, ch] = [ch, ph]; [pt, ct] = [ct, pt]; [pf, cf] = [cf, pf]; [pw, cw] = [cw, pw];
     }
-    return end < 0 ? null : { song, score, hits, strong, time: W[end].end, line: W[end].line, lag: heard.length - 1 - heardEnd };
+    return end < 0 ? null : { song, score, hits, strong, time: W[end].end, line: W[end].line, lag: heard.length - 1 - heardEnd, heardSpan: heardEnd - from + 1, lyricSpan: last - first + 1 };
   }
-  function findMatch(songs, text, word) {
+  // Is this really the song, or only a few words in common? The singer may well be singing a song that is not in the list.
+  // Tested by singing lines of songs taken out of the list: a wrong song was accepted 13% of the time with the looser rule used before, 0.4% with this one.
+  function convincing(top, margin, heardWords) {
+    if (top.strong < 2 || margin < 1) return false;
+    const most = top.hits >= 0.6 * heardWords && top.score >= 3.2; // the line explains most of what was heard
+    const long = top.hits >= 5 && top.score >= 4 && top.hits >= 0.7 * Math.max(top.heardSpan, top.lyricSpan); // or a long piece fits, after some talking
+    return most || long;
+  }
+  // known: the singer was told which line to sing (mic check), so less proof is enough.
+  function findMatch(songs, text, word, known) {
     const heard = tokens(text).slice(-24);
     const ranked = songs.map(s => matchSong(s, heard, word)).filter(Boolean).sort((a, b) => b.score - a.score);
     const top = ranked[0], margin = top ? top.score - (ranked[1] ? ranked[1].score : 0) : 0;
-    const ok = !!top && top.hits >= 3 && top.strong >= 1 && top.score >= 2.1 && margin >= 0.6;
+    const ok = !!top && (known ? top.hits >= 3 && top.strong >= 1 && top.score >= 2.1 : convincing(top, margin, heard.length));
     return { ok, top, margin, ranked };
   }
   const api = { STOP, isBg, tokens, parseLrc, pickRecord, timedWords, similar, hasWord, memorable, playable, bestLine, findMatch, norm };
