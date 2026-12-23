@@ -228,19 +228,23 @@ function joinHeard(list) {
   let out = ""; for (const x of list) { const t = x.trim(), a = out.toLowerCase(), b = t.toLowerCase(); if (b.startsWith(a)) out = t; else if (!a.endsWith(b)) out += " " + t; } return out;
 }
 const LANG_BG = "bg-BG", langFor = text => Match.isBg(text || "") ? LANG_BG : "en-US";
-const mic = { want: false, rec: null, lang: "en-US", from: 0, count: 0,
+const mic = { want: false, rec: null, lang: "en-US", results: [], from: 0, cut: 0, past: "", now: "",
   aborts: 0,
   start(lang = "en-US") { // the browser listens in one language at a time, so a new language needs a restart
-    if (!SR || (this.want && lang === this.lang)) return; if (this.want) this.stop(); this.lang = lang; this.want = true; this.aborts = 0; micChannel.postMessage("claim"); this.spawn(); },
+    if (!SR || (this.want && lang === this.lang)) return; if (this.want) this.stop(); this.lang = lang; this.want = true; this.aborts = 0; this.past = this.now = ""; micChannel.postMessage("claim"); this.spawn(); },
   spawn() {
-    const r = this.rec = new SR(); r.continuous = r.interimResults = true; r.lang = this.lang; r.maxAlternatives = 3; this.from = this.count = 0;
-    r.onresult = e => { if (r !== this.rec) return; this.aborts = 0; this.count = e.results.length; const parts = [...e.results].slice(this.from); if (!parts.length) return;
-      const texts = [0, 1, 2].map(i => joinHeard(parts.map(p => (p[i] || p[0]).transcript))); hear([...new Set(texts)]); };
+    const r = this.rec = new SR(); r.continuous = r.interimResults = true; r.lang = this.lang; r.maxAlternatives = 3; this.results = []; this.from = this.cut = 0;
+    r.onresult = e => { if (r !== this.rec) return; this.aborts = 0; this.results = [...e.results];
+      const texts = [0, 1, 2].map(i => this.words(i).slice(this.cut).join(" ")).filter(Boolean); if (!texts.length) return;
+      this.now = texts[0]; hear([...new Set(texts)].map(t => (this.past + " " + t).trim())); };
     r.onerror = e => { if (e.error === "not-allowed" || e.error === "service-not-allowed") { this.want = false; this.blocked = true; say("The microphone is blocked. Allow it in the browser, or type the line."); } else if (e.error === "aborted" && r === this.rec) { if (++this.aborts >= 3) say("The microphone keeps being cut off. Close other tabs or apps that are listening."); } else if (e.error === "language-not-supported") { this.want = false; say("This device cannot listen in Bulgarian. Sing it, then tap Correct or Wrong."); } else if (e.error === "network") say("Speech recognition needs an internet connection."); };
-    r.onend = () => { if (this.want && r === this.rec) setTimeout(() => this.want && this.spawn(), 150); };
+    r.onend = () => { if (r === this.rec) { this.past = (this.past + " " + this.now).trim().split(" ").slice(-24).join(" "); this.now = ""; } // the browser may stop in the middle of a line, so keep its first half
+      if (this.want && r === this.rec) setTimeout(() => this.want && this.spawn(), 150); };
     try { r.start(); } catch {}
   },
-  mark() { this.from = this.count; },   // ignore finished phrases from before the grab
+  words(i = 0) { return joinHeard(this.results.slice(this.from).map(p => (p[i] || p[0]).transcript)).split(/\s+/).filter(Boolean); },
+  // Ignore what was said before the grab. A phrase that is still going on is kept, less the words it already had: people talk right up to the first sung word.
+  mark() { const open = this.results.findIndex(p => !p.isFinal); this.from = android ? 0 : open < 0 ? this.results.length : open; this.cut = this.words().length; this.past = this.now = ""; },
   stop() { this.want = false; if (this.rec) { const r = this.rec; this.rec = null; r.abort(); } } };
 if (!SR) { $("support").hidden = false; $("support").textContent = "This browser cannot recognise singing. Use Chrome on Android or a computer, or Safari on iPhone. Typing lines still works here."; }
 else if (!isSecureContext) { $("support").hidden = false; $("support").textContent = "The microphone only works on a secure (https) address. Typing lines still works here."; }
