@@ -276,8 +276,24 @@ function micCheck(then) {
   }
 }
 
+/* ---------- anonymous statistics ---------- */
+// Which words and songs people know. Never sent: voices, heard or typed text, team names, songs people add, or anything that identifies a player.
+const STATS_URL = location.hostname === "localhost" ? "http://localhost:8787/add" : "https://grab-the-mic-stats.grab-the-mic-stats.workers.dev/add"; // empty = statistics are off
+let stats = store.get("stats", !(navigator.globalPrivacyControl || navigator.doNotTrack === "1"));
+function send(data) {
+  if (!STATS_URL || !stats) return;
+  try { fetch(STATS_URL, { method: "POST", mode: "no-cors", credentials: "omit", keepalive: true, body: JSON.stringify({ ...data, pack, mode, phone: touch }) }).catch(() => {}); } catch {}
+}
+function logRound(result, song) { // once per round; words that only occur in songs people added stay private
+  if (G.logged || !G.shown) return; G.logged = true; G.played++;
+  if (!vocab.get(Match.norm(G.word))?.songs.some(isStarter)) return;
+  send({ type: "round", word: G.word, result, secs: Math.min(3600, Math.round((performance.now() - G.shown) / 100) / 10), hints: G.hints, song: song && isStarter(song) ? song.yt : null, n: G.round });
+}
+function logGame(finished) { if (G.played) send({ type: "game", rounds: G.played, finished }); G.played = 0; }
+addEventListener("pagehide", () => logGame(false));
+
 /* ---------- the game ---------- */
-const G = { phase: "idle", round: 0, hints: 0, hinted: null, score: { A: 0, B: 0 }, word: "", next: "", team: null, tried: [], used: new Set() };
+const G = { phase: "idle", round: 0, played: 0, shown: 0, logged: false, hints: 0, hinted: null, score: { A: 0, B: 0 }, word: "", next: "", team: null, tried: [], used: new Set() };
 const other = t => t === "A" ? "B" : "A", teamName = t => $("name" + t).value.trim() || "Team " + t;
 // Words people can place quickly: in the title or chorus of many well-known songs. Best first, for the songs in play.
 const fame = s => ((popOf(s) || 5e5) / 1e6) ** 2;
@@ -368,13 +384,14 @@ let wake = null;
 async function stayAwake() { try { wake = await navigator.wakeLock?.request("screen"); } catch {} }
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && !$("game").hidden) stayAwake(); });
 async function newRound() {
+  if (G.phase === "grab") logRound("skipped"); G.shown = 0; G.logged = false;
   clearInterval(timer); stopAll(); G.phase = "loading"; G.won = G.named = G.prize = null; G.cheered = false; G.team = null; G.tried = []; G.song = null; G.hints = 0; G.hinted = null; release(); G.round++; G.word = G.next || pickWord(); G.next = ""; G.used.add(G.word);
   $("word").textContent = ""; $("heard").textContent = ""; ui("Finding the next word…", []); if (!touch) mic.start(langFor(G.word)); const w = G.word;
   await enoughReady(preload(w)); if (G.word !== w || G.phase !== "loading") return;
   if (!candidates(w).length) return newRound(); // every video for it turned out to be blocked
   G.phase = "ready"; ui(touch ? "Put the phone between you. Hands off!" : "One player from each team. Hands off the mic!", [btn("Show the word", reveal, "Space", "go"), btn("Quit", quit)]);
 }
-function reveal() { G.phase = "grab"; G.warmed = 0; mic.start(langFor(G.word)); mic.mark(); $("word").textContent = G.word; grabUi(); hintTimer(); }
+function reveal() { G.phase = "grab"; G.shown = performance.now(); G.warmed = 0; mic.start(langFor(G.word)); mic.mark(); $("word").textContent = G.word; grabUi(); hintTimer(); }
 const grabUi = () => ui("", [...(G.hints < 2 ? [btn("Hint", hint, "H")] : []), btn("Skip word", newRound, "N")]);
 // Stuck? First the artist of the best-known song with the word, then its title. They also come by themselves.
 const HINT_AFTER = 8; let hintClock = 0;
@@ -391,7 +408,7 @@ function grab(t) {
   clock(Math.max(4, +$("secs").value || 10), miss);
 }
 function miss() { if (G.phase !== "sing") return; const o = other(G.team); if (!G.tried.includes(o)) { addHint(); return grab(o); } // the second team gets a hint
-  clearInterval(timer); mic.stop(); G.phase = "over"; G.team = null; overUi("Nobody got it."); playExample(); }
+  clearInterval(timer); mic.stop(); logRound("missed"); G.phase = "over"; G.team = null; overUi("Nobody got it."); playExample(); }
 const overUi = t => ui(t, [btn("Next word", newRound, "N", "go")]);
 // Nobody got it: play the best-known song with the word, from the line that has it.
 async function playExample() {
@@ -421,7 +438,7 @@ function warm(ranked) {
 }
 // The song starts as soon as a line is recognised, even if nobody pressed A or L; then we ask who sang.
 async function win(m, delay, typed) {
-  if (!m && hipster()) return askSong();
+  if (!m && hipster()) return askSong(); logRound(m ? "song" : "other", m?.song);
   const at = performance.now(); clearInterval(timer); mic.stop(); G.phase = "playing"; G.won = m; G.prize = m && hipster() ? Rarity.tier(popOf(m.song), !isStarter(m.song) && Match.isBg(m.song.title + m.song.artist)) : { points: 1 };
   if (G.team) award(G.team); else showWin();
   if (!m) return;
@@ -437,7 +454,7 @@ function askSong() {
   clearInterval(timer); mic.stop(); G.phase = "ask"; $("askTitle").value = $("askArtist").value = ""; $("heard").textContent = ""; askChoices("What song was that?", []); $("askTitle").focus();
 }
 function askChoices(text, buttons) { ui(text, [...buttons, btn("It was wrong", () => { mic.start(langFor(G.word)); G.phase = "sing"; miss(); })]); }
-function namedSong(song, prize) { G.phase = "playing"; G.named = song; G.prize = prize; award(G.team); }
+function namedSong(song, prize) { logRound("other"); G.phase = "playing"; G.named = song; G.prize = prize; award(G.team); }
 $("ask").onsubmit = async e => {
   e.preventDefault(); const title = $("askTitle").value.trim(), artist = $("askArtist").value.trim(), w = G.word, id = G.asked = {}; if (!title) return;
   document.activeElement?.blur(); askChoices("Looking it up…", []); let list = [], failed = false;
@@ -452,7 +469,7 @@ function showWin() {
   const nudges = host && m && !micLocked && !locked[m.song.yt] ? [btn("Song is ahead", () => nudge(-0.25), "←", "nudge"), btn("Song is behind", () => nudge(0.25), "→", "nudge")] : [];
   if (!t) return ui("Who sang it?", [btn(teamName("A"), () => award("A"), "A", "big A"), btn(teamName("B"), () => award("B"), "L", "big B"), ...nudges]);
   ui((done ? `${teamName(t)} win the game!` : hipster() ? `+${G.prize.points} for ${teamName(t)}` : `Point to ${teamName(t)}!`), [done ? btn("Play again", quit, "", "go") : btn("Next word", newRound, "N", "go"), ...nudges]);
-  if (done) $("game").dataset.win = t;
+  if (done) { $("game").dataset.win = t; logGame(true); }
   if (!G.cheered) { G.cheered = true; confetti(colors, done ? 220 : 90); }
 }
 // Move the playing song; for sung lines, also remember it as this setup's mic delay.
@@ -484,7 +501,7 @@ $("perfect").onclick = () => {
   showWin(); $("heard").textContent = `Timing locked for ${s.title}.`;
 };
 $("unlock").onclick = () => { locked = {}; micLocked = false; store.set("locked", locked); store.set("micLocked", false); renderSongs(); };
-function quit() { clearInterval(timer); mic.stop(); stopAll(); G.phase = "idle"; G.word = ""; wake?.release?.(); wake = null; $("game").hidden = true; $("setup").hidden = false; renderSongs(); }
+function quit() { logGame(false); clearInterval(timer); mic.stop(); stopAll(); G.phase = "idle"; G.word = ""; wake?.release?.(); wake = null; $("game").hidden = true; $("setup").hidden = false; renderSongs(); }
 const GOALS = { classic: 10, hipster: 300 };
 function setup() { // show the chosen mode, pack and host switch
   document.querySelector(`[name=mode][value=${mode}]`).checked = true; document.querySelector(`[name=pack][value=${pack}]`).checked = true; $("host").checked = host;
@@ -493,11 +510,12 @@ function setup() { // show the chosen mode, pack and host switch
 for (const r of document.querySelectorAll("[name=mode]")) r.onchange = () => { GOALS[mode] = goal(); mode = r.value; store.set("mode", mode); $("goal").value = GOALS[mode]; setup(); };
 for (const r of document.querySelectorAll("[name=pack]")) r.onchange = () => { pack = r.value; store.set("pack", pack); loadAll(); renderSongs(); reindex(); };
 $("host").onchange = () => { host = $("host").checked; store.set("host", host); renderSongs(); };
+$("stats").checked = stats; $("stats").onchange = () => { stats = $("stats").checked; store.set("stats", stats); }; $("statsInfo").hidden = !STATS_URL;
 $("check").onclick = () => micCheck();
 $("start").onclick = () => { if (SR && isSecureContext && !mic.blocked && !micLocked && !store.get("micChecked", false)) micCheck(startGame); else startGame(); };
 function startGame() {
   endCheck(); if (hipster()) for (const s of songs) if (!isStarter(s) && !s.pop) rate(s);
-  G.round = 0; G.score = { A: 0, B: 0 }; $("setup").hidden = true; $("game").hidden = false; scrollTo(0, 0); stayAwake(); for (const id of [...pool.keys()]) drop(id); newRound();
+  G.round = G.played = 0; G.score = { A: 0, B: 0 }; $("setup").hidden = true; $("game").hidden = false; scrollTo(0, 0); stayAwake(); for (const id of [...pool.keys()]) drop(id); newRound();
 }
 $("typed").onsubmit = e => { e.preventDefault(); const v = $("line").value; $("line").value = ""; hear([v], true); };
 addEventListener("keydown", e => {
