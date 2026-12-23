@@ -62,13 +62,15 @@ function useLyrics(s, rec) {
   }
   s.status = "Ready"; version++;
 }
+let lyricsBusy = false, lyricsAt = 0; // once the service refuses a request, ask only once a second: about what it allows
 async function loadLyrics(s) {
   s.status = "Loading lyrics";
   try {
     const known = (TIMING[s.yt] || [])[0]; let r;
     for (let n = 0; n < 5; n++) { // the free lyrics service limits request rate
+      if (lyricsBusy) await sleep(Math.max(0, lyricsAt + 1100 - performance.now())); lyricsAt = performance.now();
       r = await fetch("https://lrclib.net/api/" + (known ? "get/" + known : "search?" + new URLSearchParams({ track_name: s.title, artist_name: s.artist })));
-      if (r.status !== 429) break;
+      if (r.status !== 429) break; lyricsBusy = true;
       await sleep(1000 * Math.min(30, +r.headers.get("retry-after") || 2 ** (n + 1)));
     }
     if (!r.ok) throw Error("lyrics service returned " + r.status);
