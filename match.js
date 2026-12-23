@@ -197,6 +197,6 @@
     const ok = !!top && (known ? top.hits >= 3 && top.strong >= 1 && top.score >= 2.1 : convincing(top, margin, heard.length));
     return { ok, top: ok && !known ? usualPlace(top) : top, margin, ranked };
   }
-  const api = { STOP, isBg, tokens, parseLrc, pickRecord, timedWords, similar, hasWord, memorable, playable, bestLine, findMatch, norm };
+  const api = { STOP, isBg, tokens, parseLrc, pickRecord, timedWords, similar, hasWord, memorable, playable, bestLine, findMatch, norm, near };
   if (typeof module !== "undefined") module.exports = api; else root.Match = api;
 })(this);
