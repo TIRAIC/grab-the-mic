@@ -85,37 +85,46 @@
   // Counts as the same word: dancin/dancing, star/stars, and in Bulgarian with or without the article (сърце/сърцето).
   const norm = w => isBg(w) ? w.replace(/^(.{4,})(та|то|те|ът|ят)$/, "$1") : w.replace(/'/g, "").replace(/in$/, "ing").replace(/^(.{3,})s$/, "$1");
   function similar(a, b) {
-    a = norm(a); b = norm(b);
+    return near(norm(a), norm(b));
+  }
+  function near(a, b) { // both already in their norm() form
     if (a === b) return 1;
     const n = Math.max(a.length, b.length);
-    if (n < 4) return 0;
+    if (n < 4 || Math.abs(a.length - b.length) > 0.3 * n + 1e-9) return 0; // too different in length to pass below
     const s = 1 - editDistance(a, b) / n;
     return s >= 0.7 ? s : 0;
   }
   const hasWord = (song, word) => { const t = norm(word); return song.words.some(x => norm(x.w) === t); };
 
-  function wordIndex(songs) {
-    const idx = new Map();
-    for (const s of songs) for (const w of new Set(s.words.map(x => x.w))) {
-      if (w.length < 3 || w.includes("'") || /\d/.test(w) || STOP.has(w) || DULL.has(w)) continue;
-      if (!idx.has(w)) idx.set(w, []);
-      idx.get(w).push(s);
-    }
-    return idx;
+  // Which words a song has and how well people remember them there: 2.5 in the title, 1 in a line that repeats (the chorus), else 0.1.
+  const lineKey = l => tokens(l.text).map(norm).join(" ");
+  function repeated(lines) { const n = new Map(); for (const l of lines) { const k = lineKey(l); if (k.includes(" ")) n.set(k, (n.get(k) || 0) + 1); } return n; }
+  function memorable(lines, words, title) {
+    const n = repeated(lines), hook = new Set(), inTitle = new Set(tokens(title).map(norm)), out = new Map();
+    for (const [k, x] of n) if (x > 1) for (const w of k.split(" ")) hook.add(w);
+    for (const { w } of words) { const k = norm(w); let e = out.get(k); if (!e) out.set(k, e = { weight: inTitle.has(k) ? 2.5 : hook.has(k) ? 1 : 0.1, forms: new Map() }); e.forms.set(w, (e.forms.get(w) || 0) + 1); }
+    return out;
+  }
+  // Can this word be a round? Judged by its usual form, so "gets" is out because "get" is, but "love" stays although "loves" is dull.
+  const playable = w => w.length >= 3 && !w.includes("'") && !/\d/.test(w) && !STOP.has(w) && !DULL.has(w);
+  // The line to play for a word: one from the chorus if it has it, else the first.
+  function bestLine(song, word) {
+    const t = norm(word), n = repeated(song.lines), ls = [...new Set(song.words.filter(x => norm(x.w) === t).map(x => x.line))];
+    return ls.find(l => n.get(lineKey(song.lines[l])) > 1) ?? ls[0];
   }
 
   // Every lyric word gets a number, so each heard word is compared with each distinct lyric word only once.
-  const vocab = new Map(), vocabWords = [], weights = [], simRows = new Map();
+  const vocab = new Map(), vocabNorm = [], weights = [], simRows = new Map();
   function wordId(w) {
     let id = vocab.get(w);
-    if (id === undefined) { id = vocabWords.length; vocab.set(w, id); vocabWords.push(w); weights.push(STOP.has(w) || w.length < 3 ? 0.6 : 1); }
+    if (id === undefined) { id = vocabNorm.length; vocab.set(w, id); vocabNorm.push(norm(w)); weights.push(STOP.has(w) || w.length < 3 ? 0.6 : 1); }
     return id;
   }
   function simRow(h) { // similarity of one heard word to every lyric word, filled in as needed (-1 = not computed yet)
     let row = simRows.get(h);
-    if (!row || row.length < vocabWords.length) {
-      const grown = new Float64Array(vocabWords.length + 500).fill(-1); if (row) grown.set(row);
-      if (simRows.size > 2000) simRows.clear();
+    if (!row || row.length < vocabNorm.length) {
+      const grown = new Float32Array(vocabNorm.length + 500).fill(-1); if (row) grown.set(row);
+      if (simRows.size > 200) simRows.clear(); // keeps memory small with a large library
       simRows.set(h, row = grown);
     }
     return row;
@@ -130,13 +139,13 @@
   }
   // Local alignment of what was heard against that part of the lyrics.
   function matchSong(song, heard, word) {
-    const W = song.words, { at, ids, joined } = windowOf(song, word), n = at.length, rows = heard.map(simRow);
+    const W = song.words, { at, ids, joined } = windowOf(song, word), n = at.length, rows = heard.map(simRow), said = heard.map(norm);
     let ps = new Float64Array(n), ph = new Uint8Array(n), pt = new Uint8Array(n), cs = new Float64Array(n), ch = new Uint8Array(n), ct = new Uint8Array(n);
     let score = 0, hits = 0, strong = 0, end = -1, heardEnd = 0; // a cell score of 0 means "nothing aligned here"
     for (let i = 0; i < heard.length; i++) {
       const row = rows[i];
       for (let j = 0; j < n; j++) {
-        const id = ids[j]; let s = row[id]; if (s < 0) s = row[id] = similar(heard[i], vocabWords[id]);
+        const id = ids[j]; let s = row[id]; if (s < 0) s = row[id] = near(said[i], vocabNorm[id]);
         const d = joined[j] ? ps[j - 1] : 0; let v = 0, h = 0, t = 0, hit = false;
         if (s) { v = d + s * weights[id]; h = (d ? ph[j - 1] : 0) + 1; t = (d ? pt[j - 1] : 0) + (weights[id] === 1 ? 1 : 0); hit = true; }
         else if (d > 0.5) { v = d - 0.5; h = ph[j - 1]; t = pt[j - 1]; }
@@ -157,6 +166,6 @@
     const ok = !!top && top.hits >= 3 && top.strong >= 1 && top.score >= 2.1 && margin >= 0.6;
     return { ok, top, margin, ranked };
   }
-  const api = { STOP, isBg, tokens, parseLrc, pickRecord, timedWords, similar, hasWord, wordIndex, findMatch, norm };
+  const api = { STOP, isBg, tokens, parseLrc, pickRecord, timedWords, similar, hasWord, memorable, playable, bestLine, findMatch, norm };
   if (typeof module !== "undefined") module.exports = api; else root.Match = api;
 })(this);

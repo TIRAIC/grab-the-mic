@@ -4,80 +4,127 @@ const touch = matchMedia("(hover: none) and (pointer: coarse)").matches, android
 const PRELOAD = touch ? 3 : 6; // phones struggle with many videos at once
 let micDelay = store.get("micDelay", 1); // lag between singing a word and receiving its text; the arrow keys adjust it
 let lead = store.get("lead", 0.35); // learned: how long YouTube takes to start after a seek
-let songs = [], index = new Map();
+let songs = [];
 
 /* ---------- songs and lyrics ---------- */
 const offsets = store.get("offsets2", {}), durations = { ...STARTER_DURATIONS, ...store.get("durations", {}) };
 // Songs whose timing was confirmed, and whether the mic delay was: these hide the timing buttons.
 let locked = store.get("locked", {}), micLocked = store.get("micLocked", false);
-const saveSongs = () => store.set("songs", songs.map(({ artist, title, yt, pop }) => ({ artist, title, yt, pop })));
+// Only the player's own changes are saved; the starter songs come from songs.js.
+const removed = new Set(store.get("removed", []));
+const saveSongs = () => { store.set("added", songs.filter(s => !STARTER_IDS.has(s.yt)).map(({ artist, title, yt, pop }) => ({ artist, title, yt, pop }))); store.set("removed", [...removed]); };
+const STARTER_IDS = new Set(STARTER_SONGS.map(s => s.yt));
+// A song keeps its lyrics as plain text. Lines and words are worked out when a round needs them and dropped afterwards, so thousands of songs fit in memory.
+const unpacked = new Set();
+class Song {
+  constructor({ artist, title, yt, pop }) { Object.assign(this, { artist, title, yt, pop }); this.order = (popOf(this) || 5e5) * (0.8 + Math.random() * 0.2); this.lrc = null; }
+  get ready() { return this.lrc !== null; }
+  unpack() { if (!this.parts && this.ready) { this.parts = readLyrics(this); unpacked.add(this); } return this.parts || {}; }
+  get lines() { return this.unpack().lines; }
+  get words() { return this.unpack().words; }
+}
+function release() { for (const s of unpacked) { s.parts = s.win = null; } unpacked.clear(); }
+// Lyrics are kept in the browser's database: the small store used before (localStorage) was full after about 2400 songs.
+const lyrics = {
+  db: new Promise(done => { setTimeout(done, 4000, null); try { const r = indexedDB.open("grab-the-mic", 1); r.onupgradeneeded = () => r.result.createObjectStore("lyrics"); r.onsuccess = () => done(r.result); r.onerror = () => done(null); } catch { done(null); } }),
+  async run(kind, work) { // never throws: without a database the lyrics are simply downloaded again next time
+    const db = await this.db; if (!db) return null;
+    return new Promise(done => { try { const tx = db.transaction("lyrics", kind), out = work(tx.objectStore("lyrics")); tx.oncomplete = () => done([].concat(out).map(r => r.result)); tx.onerror = tx.onabort = () => done(null); } catch { done(null); } });
+  },
+  async ids() { const r = await this.run("readonly", o => o.getAllKeys()); return new Set(r ? r[0] : []); },
+  many(ids) { return this.run("readonly", o => ids.map(id => o.get(id))); },
+  put(list) { return this.run("readwrite", o => list.map(([id, rec]) => o.put(rec, id))); },
+  async moveOld() { // lyrics saved by earlier versions
+    const keys = Object.keys(localStorage).filter(k => k.startsWith("lyrics3:")); if (!keys.length) return;
+    const list = keys.map(k => [k.slice(8), store.get(k)]).filter(x => x[1]?.lrc); if (await this.put(list)) for (const k of keys) localStorage.removeItem(k);
+  }
+};
 let host = store.get("host", false), pack = store.get("pack", "all"), mode = store.get("mode", "classic");
 const hipster = () => mode === "hipster", isStarter = s => s.yt in POPULARITY;
 const packOf = s => FOLK_ARTISTS.has(s.artist) ? "folk" : BG_ARTISTS.has(s.artist) ? "bg" : ROCK.has(s.artist) ? "rock" : "hits";
 const inPack = s => pack === "all" || !isStarter(s) || pack === packOf(s); // songs people add are in every pack
 const popOf = s => isStarter(s) ? POPULARITY[s.yt] * 1000 : s.pop;
 async function rate(s) { try { const r = await Rarity.find(s.title, s.artist); if (r.length) { s.pop = r[0].rank; saveSongs(); } } catch {} }
+function readLyrics(s) {
+  const lines = Match.parseLrc(s.lrc); let words = Match.timedWords(lines);
+  // Some lyrics are for a longer version: ignore lines the video does not have.
+  const len = STARTER_DURATIONS[s.yt], [, off = 0, part = [0, 1e9]] = TIMING[s.yt] || [];
+  if (len) words = words.filter(x => { const t = lines[x.line].t; return t + off >= 0 && t + off < len - 4 && t >= part[0] && t < part[1]; });
+  return { lines, words };
+}
+// Every word of the library: its songs, how memorable it is in each, and the forms it is sung in.
+const vocab = new Map(); let version = 0;
+function useLyrics(s, rec) {
+  s.lrc = rec.lrc; const { lines, words } = readLyrics(s);
+  for (const [k, { weight, forms }] of Match.memorable(lines, words, s.title)) {
+    let e = vocab.get(k); if (!e) vocab.set(k, e = { songs: [], weights: [], forms: new Map() });
+    e.songs.push(s); e.weights.push(weight); for (const [f, n] of forms) e.forms.set(f, (e.forms.get(f) || 0) + n);
+  }
+  s.status = "Ready"; version++;
+}
 async function loadLyrics(s) {
-  s.status = "Loading lyrics"; s.words = null;
+  s.status = "Loading lyrics";
   try {
-    const key = "lyrics3:" + s.yt; let rec = store.get(key);
-    if (!rec) {
-      const known = (TIMING[s.yt] || [])[0]; let r;
-      for (let n = 0; n < 5; n++) { // the free lyrics service limits request rate
-        r = await fetch("https://lrclib.net/api/" + (known ? "get/" + known : "search?" + new URLSearchParams({ track_name: s.title, artist_name: s.artist })));
-        if (r.status !== 429) break;
-        await sleep(1000 * Math.min(30, +r.headers.get("retry-after") || 2 ** (n + 1)));
-      }
-      if (!r.ok) throw Error("lyrics service returned " + r.status);
-      const list = [].concat(await r.json()).filter(x => x.syncedLyrics);
-      if (!list.length) throw Error("no synced lyrics found");
-rec = known ? { lrc: list[0].syncedLyrics, dur: list[0].duration } : Match.pickRecord(list, durations[s.yt]); if (!rec) throw Error("no usable synced lyrics");
-      store.set(key, rec);
+    const known = (TIMING[s.yt] || [])[0]; let r;
+    for (let n = 0; n < 5; n++) { // the free lyrics service limits request rate
+      r = await fetch("https://lrclib.net/api/" + (known ? "get/" + known : "search?" + new URLSearchParams({ track_name: s.title, artist_name: s.artist })));
+      if (r.status !== 429) break;
+      await sleep(1000 * Math.min(30, +r.headers.get("retry-after") || 2 ** (n + 1)));
     }
-    s.lines = Match.parseLrc(rec.lrc); s.lrcDur = rec.dur; s.words = Match.timedWords(s.lines);
-    // Some lyrics are for a longer version: ignore lines the video does not have.
-    const len = STARTER_DURATIONS[s.yt], [, off = 0, part = [0, 1e9]] = TIMING[s.yt] || [];
-    if (len) s.words = s.words.filter(x => { const t = s.lines[x.line].t; return t + off >= 0 && t + off < len - 4 && t >= part[0] && t < part[1]; });
-    s.status = "Ready";
+    if (!r.ok) throw Error("lyrics service returned " + r.status);
+    const list = [].concat(await r.json()).filter(x => x.syncedLyrics);
+    if (!list.length) throw Error("no synced lyrics found");
+    const rec = known ? { lrc: list[0].syncedLyrics, dur: list[0].duration } : Match.pickRecord(list, durations[s.yt]); if (!rec) throw Error("no usable synced lyrics");
+    await lyrics.put([[s.yt, rec]]); if (!s.gone) useLyrics(s, rec);
   } catch (e) { s.status = "Unavailable: " + e.message; }
 }
-// Loads the chosen pack: saved lyrics first, then the rest in random order so an early start has a mix.
+// Loads the chosen pack: saved lyrics first, then the rest, best-known songs first.
 // With a large library, each visit downloads only some new lyrics; they are saved, so the choice grows every time.
 const NEW_LYRICS = 200;
 let loading = false;
 async function loadAll() {
-  if (loading) return; loading = true; const fetched = {};
+  if (loading) return; loading = true; const fetched = {}; await lyrics.moveOld(); const have = await lyrics.ids();
   for (let n = 1; ; n++) {
-    const todo = songs.filter(s => inPack(s) && !s.words && !s.tried); if (!todo.length) break;
-    const saved = todo.find(s => localStorage.getItem("lyrics3:" + s.yt)), s = saved || todo[Math.random() * todo.length | 0];
-    if (!saved && (fetched[pack] = (fetched[pack] || 0) + 1) > NEW_LYRICS) break; s.tried = true;
+    const todo = songs.filter(s => inPack(s) && !s.ready && !s.tried); if (!todo.length) break;
+    const saved = todo.filter(s => have.has(s.yt)).slice(0, 100);
+    if (saved.length) { // a hundred at a time, with a pause so the page stays responsive
+      const recs = await lyrics.many(saved.map(s => s.yt)) || [];
+      saved.forEach((s, i) => { have.delete(s.yt); if (recs[i]?.lrc && !s.gone) { s.tried = true; try { useLyrics(s, recs[i]); } catch { s.status = "Unavailable: damaged lyrics"; } } });
+      if (n % 5 === 1) reindex(); await sleep(0); continue;
+    }
+    if ((fetched[pack] = (fetched[pack] || 0) + 1) > NEW_LYRICS) break;
+    const s = todo.reduce((x, y) => y.order > x.order ? y : x); s.tried = true;
     await loadLyrics(s); if (n % 10 === 0) { renderSongs(); reindex(); }
   }
   loading = false; renderSongs(); reindex();
 }
-const usable = () => songs.filter(s => s.words && !s.blocked && inPack(s));
+const canPlay = s => s.ready && !s.blocked && !s.gone && inPack(s), usable = () => songs.filter(canPlay);
 function reindex() {
-  index = Match.wordIndex(usable());
-  $("start").disabled = !index.size; $("start").textContent = index.size ? `Start with ${usable().length} songs` : loading ? "Loading lyrics…" : "No songs ready"; $("check").disabled = !index.size;
+  const n = usable().length; version++;
+  $("start").disabled = $("check").disabled = !n; $("start").textContent = n ? `Start with ${n} songs` : loading ? "Loading lyrics…" : "No songs ready";
 }
+const SHOWN = 60; // a page with thousands of rows would freeze a phone
 function renderSongs() {
-  $("unlock").hidden = !host || (!micLocked && !Object.keys(locked).length);
-  $("songs").replaceChildren(...songs.filter(inPack).map(s => {
+  $("unlock").hidden = !host || (!micLocked && !Object.keys(locked).length); if (!$("songs").closest("details").open) return;
+  const q = $("find").value.trim().toLowerCase(), all = songs.filter(s => inPack(s) && (!q || (s.artist + " " + s.title).toLowerCase().includes(q)));
+  $("found").textContent = all.length > SHOWN ? `Showing ${SHOWN} of ${all.length}. Search to find the others.` : all.length ? "" : "No song matches.";
+  $("songs").replaceChildren(...all.slice(0, SHOWN).map(s => {
     const d = document.createElement("div"); d.className = "song";
     const n = document.createElement("span"); n.textContent = `${s.artist}: ${s.title} `;
-    const st = document.createElement("small"); st.textContent = s.blocked || (s.words ? (locked[s.yt] ? "Perfect timing" : s.yt in offsets ? "Synced by you" : s.yt in TIMING ? "Timed" : "Press Sync before playing") : s.status || "Waiting"); if (s.blocked || /^Unav/.test(s.status)) st.className = "bad";
-    n.append(st); const b = btn("Sync", () => syncSong(s)); b.disabled = !s.words || !!s.blocked;
+    const st = document.createElement("small"); st.textContent = s.blocked || (s.ready ? (locked[s.yt] ? "Perfect timing" : s.yt in offsets ? "Synced by you" : s.yt in TIMING ? "Timed" : "Press Sync before playing") : s.status || "Waiting"); if (s.blocked || /^Unav/.test(s.status)) st.className = "bad";
+    n.append(st); const b = btn("Sync", () => syncSong(s)); b.disabled = !s.ready || !!s.blocked;
     if (isStarter(s) && !host) b.hidden = true;
-    d.append(n, b, btn("Remove", () => { songs = songs.filter(x => x !== s); saveSongs(); renderSongs(); reindex(); })); return d;
+    d.append(n, b, btn("Remove", () => { s.gone = true; if (STARTER_IDS.has(s.yt)) removed.add(s.yt); songs = songs.filter(x => x !== s); saveSongs(); renderSongs(); reindex(); })); return d;
   }));
 }
+$("find").oninput = renderSongs; $("songs").closest("details").ontoggle = renderSongs;
 function btn(text, fn, key, cls) { const b = document.createElement("button"); b.type = "button"; b.textContent = text; b.className = cls || ""; if (key) { const k = document.createElement("kbd"); k.textContent = key; b.append(k); } b.onclick = () => { b.blur(); fn(); }; return b; }
 const ytId = u => (u.match(/(?:v=|youtu\.be\/|shorts\/|embed\/)([\w-]{11})/) || u.match(/^([\w-]{11})$/) || [])[1];
 $("add").onsubmit = async e => {
   e.preventDefault(); const yt = ytId($("fUrl").value.trim());
   if (!yt || songs.some(s => s.yt === yt)) { $("fUrl").setCustomValidity(yt ? "That video is already in the list" : "Paste a YouTube video link"); $("fUrl").reportValidity(); return; }
-  const s = { artist: $("fArtist").value.trim(), title: $("fTitle").value.trim(), yt, status: "Checking video", tried: true };
-  songs.unshift(s); saveSongs(); renderSongs(); e.target.reset(); rate(s);
+  const s = Object.assign(new Song({ artist: $("fArtist").value.trim(), title: $("fTitle").value.trim(), yt }), { status: "Checking video", tried: true });
+  removed.delete(yt); songs.unshift(s); saveSongs(); renderSongs(); e.target.reset(); rate(s);
   await prepare(s, 0).ready; await loadLyrics(s); renderSongs(); reindex();
 };
 $("fUrl").oninput = () => $("fUrl").setCustomValidity("");
@@ -202,7 +249,8 @@ function micCheck(then) {
   const strong = l => Match.tokens(l.text).filter(w => w.length > 3 && !Match.STOP.has(w));
   const line = s => s.lines.filter((l, i) => s.words.some(x => x.line === i) && l.text.length < 60 && Match.tokens(l.text).length >= 5 && strong(l).length >= 2)
     .sort((a, b) => { const t = Match.tokens(s.title), n = l => t.filter(w => Match.tokens(l.text).includes(w)).length; return n(b) - n(a); })[0];
-  const picks = usable().filter(s => s.yt in TIMING && line(s)).sort((a, b) => popOf(b) - popOf(a)).slice(0, 12), s = picks[Math.random() * picks.length | 0];
+  const picks = []; for (const s of usable().filter(s => s.yt in TIMING).sort((a, b) => popOf(b) - popOf(a)).slice(0, 60)) if (picks.length < 12 && line(s)) picks.push(s);
+  const s = picks[Math.random() * picks.length | 0];
   const bar = $("sync"), note = document.createElement("p"), head = document.createElement("b"), c = checking = { note }; note.setAttribute("aria-live", "polite");
   const show = (title, text, buttons) => { head.textContent = title; note.textContent = text; const d = document.createElement("div"); d.className = "ctl"; d.append(...buttons); bar.replaceChildren(head, note, d); if ($("stage").classList.contains("show")) placeStage(); };
   const leave = () => { endCheck(); store.set("micChecked", true); then?.(); }, skip = btn(then ? "Skip" : "Close", leave);
@@ -229,30 +277,44 @@ function micCheck(then) {
 }
 
 /* ---------- the game ---------- */
-const G = { phase: "idle", score: { A: 0, B: 0 }, word: "", next: "", team: null, tried: [], used: new Set() };
+const G = { phase: "idle", round: 0, hints: 0, hinted: null, score: { A: 0, B: 0 }, word: "", next: "", team: null, tried: [], used: new Set() };
 const other = t => t === "A" ? "B" : "A", teamName = t => $("name" + t).value.trim() || "Team " + t;
-function pickWord() {
-  let all = [...index].filter(([w, l]) => l.length >= 2 && !G.used.has(w));
-  if (!all.length) all = [...index].filter(([w]) => !G.used.has(w));
-  if (!all.length) { G.used.clear(); all = [...index]; }
-  return all[Math.random() * all.length | 0][0];
+// Words people can place quickly: in the title or chorus of many well-known songs. Best first, for the songs in play.
+const fame = s => ((popOf(s) || 5e5) / 1e6) ** 2;
+let easy = { key: "" };
+function easyWords() {
+  const key = version + pack; if (easy.key === key) return easy.list; const list = [];
+  for (const e of vocab.values()) {
+    let score = 0, n = 0; e.songs.forEach((s, i) => { if (canPlay(s)) { const w = e.weights[i]; score += fame(s) * w; if (w >= 1) n++; } });
+    if (!score) continue; const w = [...e.forms].reduce((x, y) => y[1] > x[1] ? y : x)[0];
+    if (Match.playable(w)) list.push({ w, score: n >= 3 ? score : n === 2 ? score / 3 : score / 20 }); // one song to find is a hard round
+  }
+  easy = { key, list: list.sort((x, y) => y.score - x.score).map(x => x.w) }; return easy.list;
 }
-// Songs containing the word, likeliest first: the word in the title, then how often it is sung. Kept for the round.
+// A game starts with the easiest words and slowly opens up. Words from the last games wait their turn.
+const TIERS = [[6, 50], [14, 110], [Infinity, 220]];
+let recent = store.get("recent", []);
+function pickWord() {
+  const list = easyWords(), size = TIERS.find(t => G.round <= t[0])[1];
+  const take = n => list.slice(0, n).filter(w => !G.used.has(w)), fresh = take(size).filter(w => !recent.includes(w));
+  let all = fresh.length ? fresh : take(size * 2); if (!all.length) all = take(Infinity);
+  if (!all.length) { G.used.clear(); all = list; }
+  const w = all[Math.random() * all.length | 0]; recent = [...recent.filter(x => x !== w), w].slice(-30); store.set("recent", recent); return w;
+}
+// Songs with the word, likeliest first: famous ones that have it in the title or chorus. Kept for the round.
+const MAX_CANDIDATES = touch ? 300 : 500; // comparing singing with thousands of songs at once would be too slow on a phone
 let candCache = { key: "" };
 function candidates(w) {
-  const list = usable(), key = w + "|" + list.length; if (candCache.key === key) return candCache.list;
-  const t = Match.norm(w), rank = s => (Match.tokens(s.title).some(x => Match.norm(x) === t) ? 1000 : 0) + s.words.filter(x => Match.norm(x.w) === t).length;
-  const scored = list.filter(s => Match.hasWord(s, w)).map(s => [rank(s), s]).sort((x, y) => y[0] - x[0]);
-  candCache = { key, list: scored.map(x => x[1]) }; return candCache.list;
+  const key = w + "|" + version + pack; if (candCache.key === key) return candCache.list; const e = vocab.get(Match.norm(w)), scored = [];
+  e?.songs.forEach((s, i) => { if (canPlay(s)) scored.push([fame(s) * e.weights[i], s]); });
+  candCache = { key, list: scored.sort((x, y) => y[0] - x[0]).slice(0, MAX_CANDIDATES).map(x => x[1]) }; return candCache.list;
 }
-const firstTime = (s, w) => { const x = s.words.find(x => Match.norm(x.w) === Match.norm(w)); return Math.max(0, s.lines[x.line].t + offsetOf(s)); };
-const examples = w => [...candidates(w)].sort((a, b) => (popOf(b) || 0) - (popOf(a) || 0)); // best known first
+const bestTime = (s, w) => Math.max(0, s.lines[Match.bestLine(s, w)].t + offsetOf(s));
 function preload(w) {
-  const next = candidates(w).slice(0, PRELOAD), best = examples(w)[0];
-  if (best && !next.includes(best)) next[next.length - 1] = best; // ready to play if nobody gets the word
+  const next = candidates(w).slice(0, PRELOAD);
   // Players left over from earlier rounds make YouTube stall, so keep only the ones this word needs.
   for (const id of [...pool.keys()]) if (!next.some(s => s.yt === id)) drop(id);
-  return next.map(s => prepare(s, firstTime(s, w)));
+  return next.map(s => prepare(s, bestTime(s, w)));
 }
 // Wait for the videos, but let one slow video hold up a round for only a few seconds.
 async function enoughReady(list) {
@@ -281,7 +343,7 @@ function ui(msg, buttons) {
   $("tune").hidden = !(host && m && !locked[m.song.yt]);
   if (!$("tune").hidden) $("tuneText").textContent = `Not in time? Drag the video to where “${m.song.lines[m.line].text}” starts.`;
   for (const t of ["A", "B"]) { const d = $("t" + t); d.querySelector(".n").textContent = teamName(t); d.querySelector(".score").textContent = G.score[t]; $("zone" + t).firstChild.textContent = teamName(t); }
-  fitWord(); if ($("stage").classList.contains("show")) placeStage();
+  showHint(); fitWord(); if ($("stage").classList.contains("show")) placeStage();
 }
 const PHASE_SONG = () => G.won ? G.won.song : G.named;
 addEventListener("resize", () => { if (!$("game").hidden) fitWord(); });
@@ -306,26 +368,36 @@ let wake = null;
 async function stayAwake() { try { wake = await navigator.wakeLock?.request("screen"); } catch {} }
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && !$("game").hidden) stayAwake(); });
 async function newRound() {
-  clearInterval(timer); stopAll(); G.phase = "loading"; G.won = G.named = G.prize = null; G.cheered = false; G.team = null; G.tried = []; G.word = G.next || pickWord(); G.next = ""; G.used.add(G.word);
+  clearInterval(timer); stopAll(); G.phase = "loading"; G.won = G.named = G.prize = null; G.cheered = false; G.team = null; G.tried = []; G.song = null; G.hints = 0; G.hinted = null; release(); G.round++; G.word = G.next || pickWord(); G.next = ""; G.used.add(G.word);
   $("word").textContent = ""; $("heard").textContent = ""; ui("Finding the next word…", []); if (!touch) mic.start(langFor(G.word)); const w = G.word;
   await enoughReady(preload(w)); if (G.word !== w || G.phase !== "loading") return;
   if (!candidates(w).length) return newRound(); // every video for it turned out to be blocked
   G.phase = "ready"; ui(touch ? "Put the phone between you. Hands off!" : "One player from each team. Hands off the mic!", [btn("Show the word", reveal, "Space", "go"), btn("Quit", quit)]);
 }
-function reveal() { G.phase = "grab"; G.warmed = 0; mic.start(langFor(G.word)); mic.mark(); $("word").textContent = G.word; ui("", [btn("Skip word", newRound, "N")]); }
+function reveal() { G.phase = "grab"; G.warmed = 0; mic.start(langFor(G.word)); mic.mark(); $("word").textContent = G.word; grabUi(); hintTimer(); }
+const grabUi = () => ui("", [...(G.hints < 2 ? [btn("Hint", hint, "H")] : []), btn("Skip word", newRound, "N")]);
+// Stuck? First the artist of the best-known song with the word, then its title. They also come by themselves.
+const HINT_AFTER = 8; let hintClock = 0;
+function hintTimer() { clearTimeout(hintClock); if (G.phase === "grab" && G.hints < 2) hintClock = setTimeout(() => { if (G.phase === "grab") hint(); }, HINT_AFTER * 1000); }
+function addHint() { G.hinted = G.hinted && !G.hinted.blocked ? G.hinted : candidates(G.word)[0] || null; if (G.hinted && G.hints < 2) G.hints++; }
+function hint() { if (G.phase !== "grab") return; addHint(); grabUi(); hintTimer(); }
+function showHint() {
+  const s = G.hinted, on = s && G.hints && (G.phase === "grab" || G.phase === "sing"); $("game").classList.toggle("hinted", !!on);
+  for (const el of [$("hint"), $("hint2")]) { el.hidden = !on; if (on) { const b = document.createElement("b"); b.textContent = G.hints > 1 ? s.title : s.artist; el.replaceChildren(G.hints > 1 ? s.artist : "There is one by", b); } }
+}
 function grab(t) {
   G.phase = "sing"; G.team = t; G.tried.push(t); mic.mark(); $("heard").textContent = "";
   ui(teamName(t) + ", sing it!", [btn(touch ? "Correct" : "Correct, song not in the list", () => win(null), "P"), btn("Wrong", miss, "X")]);
   clock(Math.max(4, +$("secs").value || 10), miss);
 }
-function miss() { if (G.phase !== "sing") return; const o = other(G.team); if (!G.tried.includes(o)) return grab(o);
+function miss() { if (G.phase !== "sing") return; const o = other(G.team); if (!G.tried.includes(o)) { addHint(); return grab(o); } // the second team gets a hint
   clearInterval(timer); mic.stop(); G.phase = "over"; G.team = null; overUi("Nobody got it."); playExample(); }
 const overUi = t => ui(t, [btn("Next word", newRound, "N", "go")]);
 // Nobody got it: play the best-known song with the word, from the line that has it.
 async function playExample() {
   const w = G.word, on = () => G.phase === "over" && G.word === w;
-  for (const s of examples(w).slice(0, 4)) {
-    if (s.blocked) continue; const from = Math.max(0, firstTime(s, w) - 0.5), e = prepare(s, from);
+  for (const s of new Set([G.hinted, ...candidates(w).slice(0, 4)])) {
+    if (!s || s.blocked) continue; const from = Math.max(0, bestTime(s, w) - 0.5), e = prepare(s, from);
     const ok = await e.ready; if (!on()) return; if (!ok || s.blocked) continue;
     G.named = s; overUi("Nobody got it. You could have sung:"); $("heard").textContent = "";
     const t0 = performance.now(); if (await joinAt(s, () => from + (performance.now() - t0) / 1000) || !on()) return;
@@ -419,27 +491,30 @@ function setup() { // show the chosen mode, pack and host switch
   $("modeInfo").textContent = hipster() ? "The rarer your song, the more it scores: 10 points for one everyone knows, up to 100 for one nobody has heard of." : "Every correct song is worth 1 point.";
 }
 for (const r of document.querySelectorAll("[name=mode]")) r.onchange = () => { GOALS[mode] = goal(); mode = r.value; store.set("mode", mode); $("goal").value = GOALS[mode]; setup(); };
-for (const r of document.querySelectorAll("[name=pack]")) r.onchange = () => { pack = r.value; store.set("pack", pack); candCache = { key: "" }; loadAll(); renderSongs(); reindex(); };
+for (const r of document.querySelectorAll("[name=pack]")) r.onchange = () => { pack = r.value; store.set("pack", pack); loadAll(); renderSongs(); reindex(); };
 $("host").onchange = () => { host = $("host").checked; store.set("host", host); renderSongs(); };
 $("check").onclick = () => micCheck();
 $("start").onclick = () => { if (SR && isSecureContext && !mic.blocked && !micLocked && !store.get("micChecked", false)) micCheck(startGame); else startGame(); };
 function startGame() {
   endCheck(); if (hipster()) for (const s of songs) if (!isStarter(s) && !s.pop) rate(s);
-  G.score = { A: 0, B: 0 }; $("setup").hidden = true; $("game").hidden = false; scrollTo(0, 0); stayAwake(); for (const id of [...pool.keys()]) drop(id); newRound();
+  G.round = 0; G.score = { A: 0, B: 0 }; $("setup").hidden = true; $("game").hidden = false; scrollTo(0, 0); stayAwake(); for (const id of [...pool.keys()]) drop(id); newRound();
 }
 $("typed").onsubmit = e => { e.preventDefault(); const v = $("line").value; $("line").value = ""; hear([v], true); };
 addEventListener("keydown", e => {
   if ($("game").hidden || e.target.tagName === "INPUT" || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return; const k = e.key.toLowerCase(), p = G.phase;
   if (p === "playing" && (k === "arrowleft" || k === "arrowright")) { e.preventDefault(); return nudge(k === "arrowleft" ? -0.25 : 0.25); }
   if (k === " " && p === "ready") { e.preventDefault(); reveal(); }
+  else if (p === "grab" && k === "h") hint();
   else if (p === "grab" && (k === "a" || k === "l")) grab(k === "a" ? "A" : "B");
   else if (p === "playing" && !G.team && (k === "a" || k === "l")) award(k === "a" ? "A" : "B");
   else if (p === "sing" && k === "x") miss(); else if (p === "sing" && k === "p") { e.preventDefault(); win(null); }
   else if (k === "n" && (p === "grab" || p === "over" || (p === "playing" && G.team && Math.max(G.score.A, G.score.B) < goal()))) newRound();
 });
-// Keep the player's own list, but add starter songs that are new since their last visit.
-const knownStarters = new Set(store.get("knownStarters", STARTER_SONGS.slice(0, 22).map(s => s.yt)));
-songs = store.get("songs", STARTER_SONGS).map(s => ({ ...s }));
-for (const s of STARTER_SONGS) if (!knownStarters.has(s.yt) && !songs.some(x => x.yt === s.yt)) songs.push({ ...s });
-store.set("knownStarters", STARTER_SONGS.map(s => s.yt)); if (store.get("songs", null)) saveSongs();
+// The starter songs minus the ones this player removed, plus their own.
+{
+  const old = store.get("songs", null); // earlier versions saved the whole list
+  if (old) { const kept = new Set(old.map(s => s.yt)); for (const id of store.get("knownStarters", [])) if (!kept.has(id)) removed.add(id); store.set("added", old.filter(s => !STARTER_IDS.has(s.yt))); store.set("removed", [...removed]); }
+  if (!old || store.get("removed", null)) { localStorage.removeItem("songs"); localStorage.removeItem("knownStarters"); }
+  songs = [...store.get("added", []).filter(s => !STARTER_IDS.has(s.yt)), ...STARTER_SONGS.filter(s => !removed.has(s.yt))].map(s => new Song(s));
+}
 $("goal").value = GOALS[mode]; setup(); renderSongs(); loadAll();

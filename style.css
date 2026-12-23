@@ -41,7 +41,7 @@ kbd{font:600 13px "Figtree",sans-serif;opacity:.6;margin-left:8px}
 details{border-top:2px solid var(--ink2)}summary{font:400 22px/1 var(--show);padding:18px 0;cursor:pointer}
 details p{color:var(--dim);margin:0 0 14px}
 #add{display:grid;gap:10px;margin-bottom:18px}#add label{color:var(--dim);font-size:14px}#add input{display:block;width:100%;font-size:17px;color:var(--paper);margin-top:4px}
-#unlock{margin-bottom:14px}
+#unlock{margin-bottom:14px}#find{width:100%;margin-bottom:10px}#found:empty{display:none}
 .song{display:flex;gap:8px;align-items:center;border-top:1px solid var(--ink2);padding:8px 0}
 .song>span:first-child{flex:1;min-width:0}.song small{color:var(--dim)}.song .bad{color:var(--a)}.song button{padding:6px 12px;font-size:14px;min-height:44px}
 
@@ -82,6 +82,11 @@ details p{color:var(--dim);margin:0 0 14px}
   [data-phase=grab] #heard{position:absolute;top:50%;margin-top:clamp(66px,20vw,120px)}
   [data-phase=grab] .foot{position:absolute;right:var(--pad);bottom:calc(16px + env(safe-area-inset-bottom))}
 }
+
+/* hints: artist first, then the title */
+.hint{background:var(--paper);color:var(--ink);border-radius:14px;padding:8px 16px;font-size:15px;line-height:1.2;max-width:min(92%,560px);animation:slam .32s cubic-bezier(.2,1.5,.4,1) both}
+.hint b{display:block;font:400 clamp(20px,5.4vw,32px)/1.1 var(--show);text-wrap:balance}#hint2{display:none}
+@media (orientation:portrait){[data-phase=grab] #hint2:not([hidden]){display:block;rotate:180deg}[data-phase=grab].hinted #heard{display:none}}
 
 /* sing: the team's colour drains as time runs out */
 #drain{position:absolute;inset:0;display:none;background:color-mix(in srgb,var(--c) 38%,var(--ink))}
