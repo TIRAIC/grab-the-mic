@@ -79,9 +79,9 @@ async function loadLyrics(s) {
   } catch (e) { s.status = "Unavailable: " + e.message; }
 }
 // Loads the chosen pack: saved lyrics first, then the rest, best-known songs first.
-// With a large library, each visit downloads only some new lyrics; they are saved, so the choice grows every time.
-const NEW_LYRICS = 200;
-let loading = false;
+// The first ones come quickly. The rest follow slowly while the page is open, so a phone and the free lyrics service hardly notice, and all are saved for next time.
+const QUICK_LYRICS = 200, SLOW_GAP = 1500; // pause in ms between the slow ones
+let loading = false, slow = false;
 async function loadAll() {
   if (loading) return; loading = true; const fetched = {}; await lyrics.moveOld(); const have = await lyrics.ids();
   for (let n = 1; ; n++) {
@@ -92,11 +92,16 @@ async function loadAll() {
       saved.forEach((s, i) => { have.delete(s.yt); if (recs[i]?.lrc && !s.gone) { s.tried = true; try { useLyrics(s, recs[i]); } catch { s.status = "Unavailable: damaged lyrics"; } } });
       if (n % 5 === 1) reindex(); await sleep(0); continue;
     }
-    if ((fetched[pack] = (fetched[pack] || 0) + 1) > NEW_LYRICS) break;
+    if ((fetched[pack] = (fetched[pack] || 0) + 1) > QUICK_LYRICS) {
+      if (navigator.connection?.saveData) break; // the player asked their phone to save data
+      if (!slow) { slow = true; reindex(); } await sleep(SLOW_GAP);
+      while (document.hidden || G.phase === "sing") await sleep(500); // never while someone sings
+      if (!inPack(todo[0])) continue; // the pack was changed meanwhile
+    } else slow = false;
     const s = todo.reduce((x, y) => y.order > x.order ? y : x); s.tried = true;
     await loadLyrics(s); if (n % 10 === 0) { renderSongs(); reindex(); }
   }
-  loading = false; renderSongs(); reindex();
+  loading = slow = false; renderSongs(); reindex();
 }
 const canPlay = s => s.ready && !s.blocked && !s.gone && inPack(s), usable = () => songs.filter(canPlay);
 function reindex() {
@@ -511,6 +516,17 @@ for (const r of document.querySelectorAll("[name=mode]")) r.onchange = () => { G
 for (const r of document.querySelectorAll("[name=pack]")) r.onchange = () => { pack = r.value; store.set("pack", pack); loadAll(); renderSongs(); reindex(); };
 $("host").onchange = () => { host = $("host").checked; store.set("host", host); renderSongs(); };
 $("stats").checked = stats; $("stats").onchange = () => { stats = $("stats").checked; store.set("stats", stats); }; $("statsInfo").hidden = !STATS_URL;
+// Install button: Chrome and Edge offer it themselves; iPhones only through the Share menu. Hidden where neither works or when already installed.
+const iphone = /iPhone|iPad/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+let installer = null; const installed = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+$("install").textContent = touch ? "Add to home screen" : "Add to desktop"; $("install").hidden = !iphone || installed();
+addEventListener("beforeinstallprompt", e => { e.preventDefault(); installer = e; $("install").hidden = false; });
+addEventListener("appinstalled", () => { installer = null; $("install").hidden = true; $("installInfo").hidden = false; $("installInfo").textContent = "Added. Open Grab the Mic from its icon."; });
+$("install").onclick = async () => {
+  if (!installer) { $("installInfo").hidden = false; $("installInfo").textContent = "Tap the Share button in Safari, then “Add to Home Screen”."; return; }
+  const p = installer; installer = null; $("install").hidden = true; p.prompt(); // the browser allows one question per page visit
+  if ((await p.userChoice).outcome !== "accepted") { $("installInfo").hidden = false; $("installInfo").textContent = "Not added. You can still do it from the browser's menu."; }
+};
 $("check").onclick = () => micCheck();
 $("start").onclick = () => { if (SR && isSecureContext && !mic.blocked && !micLocked && !store.get("micChecked", false)) micCheck(startGame); else startGame(); };
 function startGame() {

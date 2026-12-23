@@ -34,7 +34,7 @@ kbd{font:600 13px "Figtree",sans-serif;opacity:.6;margin-left:8px}
 .pickset :checked+span{background:var(--sun);color:var(--ink)}.pickset :focus-visible+span{outline:3px solid var(--paper);outline-offset:2px}
 .pickset label{min-width:max-content}
 @media (max-width:560px){.pickset:has([name=pack]){display:grid;grid-template-columns:1fr 1fr}.pickset:has([name=pack]) legend,.pickset label:has([value=all]){grid-column:1/3}}
-#modeInfo{min-height:3em;margin:0 0 14px}#check{width:100%;margin-bottom:26px;font-weight:700}.rules{margin-bottom:10px}
+#modeInfo{min-height:3em;margin:0 0 14px}.setupbtns{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:26px}.setupbtns button{flex:1 1 200px;font-weight:700}#installInfo{margin-top:-12px}.rules{margin-bottom:10px}
 .switch{display:flex;gap:12px;align-items:center;min-height:46px;margin-bottom:10px;cursor:pointer}.switch input{width:24px;height:24px;flex:none;accent-color:var(--sun)}
 .startbar{position:fixed;inset:auto 0 0;padding:26px var(--pad) calc(16px + env(safe-area-inset-bottom));display:flex;justify-content:center;background:linear-gradient(transparent,var(--ink) 34%);z-index:3}
 #start{width:min(728px,100%)}
