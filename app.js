@@ -286,19 +286,28 @@ function micCheck(then) {
 }
 
 /* ---------- anonymous statistics ---------- */
-// Which words and songs people know. Never sent: voices, heard or typed text, team names, songs people add, or anything that identifies a player.
+// Which words and songs people know. Never sent: voices, team names, songs people add, or anything that identifies a player.
+// What was heard is only sent if the player allows it, see shareHeard.
 const STATS_URL = location.hostname === "localhost" ? "http://localhost:8787/add" : "https://grab-the-mic-stats.grab-the-mic-stats.workers.dev/add"; // empty = statistics are off
 let stats = store.get("stats", !(navigator.globalPrivacyControl || navigator.doNotTrack === "1"));
 function send(data) {
   if (!STATS_URL || !stats) return;
   try { fetch(STATS_URL, { method: "POST", mode: "no-cors", credentials: "omit", keepalive: true, body: JSON.stringify({ ...data, pack, mode, phone: touch }) }).catch(() => {}); } catch {}
 }
-// Off until the player allows it: what was heard in a round where no song was recognised, to find the songs that are missing.
-let shareHeard = store.get("shareHeard", false);
+// Off until the player allows it: what was heard in a round where no song was recognised, to find the songs that are missing,
+// and what was heard next to the line it turned out to be, to learn which mistakes the browser makes.
+let shareHeard = store.get("shareWords", false); // a new name when it began to cover the second part, so that everyone is asked again
+const lettersOnly = t => (t.toLowerCase().match(/[\p{L}']+/gu) || []).slice(-24).join(" ").slice(-200); // so no numbers
+function sendPair(m, text) {
+  if (!shareHeard || !stats || !STATS_URL || !isStarter(m.song)) return; // songs people added stay private
+  const heard = Match.tokens(text).slice(-24), from = heard.length - m.lag - m.heardSpan; // the matched part, a few words before it, and what follows
+  const t = lettersOnly(heard.slice(Math.max(0, from - 4)).join(" "));
+  if (t.split(" ").length >= 3) send({ type: "pair", word: G.word, song: m.song.yt, first: m.firstLine, last: m.song.words[m.end].line, text: t });
+}
 function sendHeard(result) {
   if (!shareHeard || !stats || !STATS_URL) return;
   for (const t of new Set(Object.values(G.said))) {
-    const text = (t.toLowerCase().match(/[\p{L}']+/gu) || []).slice(-24).join(" ").slice(-200); // letters only, so no numbers
+    const text = lettersOnly(t);
     if (text.split(" ").length >= 3) send({ type: "heard", word: G.word, result, text });
   }
 }
@@ -443,9 +452,10 @@ function hear(texts, typed) {
   if (checking) return checking.hear?.(texts, typed);
   if (G.phase !== "sing" && G.phase !== "grab") return; if (!typed) $("heard").textContent = "Heard: " + texts[0].split(" ").slice(-12).join(" ");
   if (G.phase === "sing") G.said[G.team] = texts[0]; // each result holds everything heard since the grab
-  const list = candidates(G.word), all = texts.map(t => Match.findMatch(list, t, G.word));
+  const list = candidates(G.word), all = texts.map(t => ({ ...Match.findMatch(list, t, G.word), text: t }));
   const m = all.filter(x => x.ok).sort((a, b) => b.top.score - a.top.score)[0];
   if (!m) warm(all[0].ranked);
+  if (m && !typed) sendPair(m.top, m.text);
   if (m) win(m.top, typed ? 0 : micDelay + m.top.lag * 0.35, typed); else if (typed) $("heard").textContent = "No match. Type a few more words of the line.";
 }
 // After a word or two, start loading the songs it sounds like, before the match is certain.
@@ -530,7 +540,7 @@ for (const r of document.querySelectorAll("[name=mode]")) r.onchange = () => { G
 for (const r of document.querySelectorAll("[name=pack]")) r.onchange = () => { pack = r.value; store.set("pack", pack); loadAll(); renderSongs(); reindex(); };
 $("host").onchange = () => { host = $("host").checked; store.set("host", host); renderSongs(); };
 $("stats").checked = stats; $("stats").onchange = () => { stats = $("stats").checked; store.set("stats", stats); $("shareHeard").disabled = !stats; };
-$("shareHeard").checked = shareHeard; $("shareHeard").disabled = !stats; $("shareHeard").onchange = () => { shareHeard = $("shareHeard").checked; store.set("shareHeard", shareHeard); }; $("statsInfo").hidden = !STATS_URL;
+$("shareHeard").checked = shareHeard; $("shareHeard").disabled = !stats; $("shareHeard").onchange = () => { shareHeard = $("shareHeard").checked; store.set("shareWords", shareHeard); }; $("statsInfo").hidden = !STATS_URL;
 // Install button: Chrome and Edge offer it themselves; iPhones only through the Share menu. Hidden where neither works or when already installed.
 const iphone = /iPhone|iPad/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 let installer = null; const installed = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
