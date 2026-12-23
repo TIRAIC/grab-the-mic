@@ -39,10 +39,21 @@ const lyrics = {
     const list = keys.map(k => [k.slice(8), store.get(k)]).filter(x => x[1]?.lrc); if (await this.put(list)) for (const k of keys) localStorage.removeItem(k);
   }
 };
-let host = store.get("host", false), pack = store.get("pack", "all"), mode = store.get("mode", "classic");
+let host = store.get("host", false), mode = store.get("mode", "classic");
 const hipster = () => mode === "hipster", isStarter = s => s.yt in POPULARITY;
-const packOf = s => FOLK_ARTISTS.has(s.artist) ? "folk" : BG_ARTISTS.has(s.artist) ? "bg" : ROCK.has(s.artist) ? "rock" : "hits";
-const inPack = s => pack === "all" || !isStarter(s) || pack === packOf(s); // songs people add are in every pack
+// Genres and their kinds can each be switched off. What is off is saved, so genres added later start switched on.
+const KINDS = GENRES.flatMap(([, , kinds]) => Object.keys(kinds)), kindsBy = new Map();
+for (const [k, list] of Object.entries(ARTIST_KINDS)) for (const a of list.split("|")) if (a) kindsBy.set(a, [...(kindsBy.get(a) || []), k]);
+const kindsOf = s => s.kinds ||= kindsBy.get(s.artist) || [FOLK_ARTISTS.has(s.artist) ? "folk" : BG_ARTISTS.has(s.artist) ? "bgpop" : ROCK.has(s.artist) ? "alt" : "pop"];
+let off = new Set(store.get("off", null) || (p => { // until now one pack was chosen; metal was part of rock
+  const keep = { hits: ["hits"], rock: ["rock", "metal"], bg: ["bg"], folk: ["folk"] }[p]; return keep ? GENRES.filter(g => !keep.includes(g[0])).flatMap(g => Object.keys(g[2])) : []; })(store.get("pack", "all"))), pack = "";
+// For statistics and as a key for what was worked out for this choice: "all", one whole genre, or a mix.
+function nameChoice() {
+  const on = GENRES.filter(([, , k]) => Object.keys(k).some(x => !off.has(x)));
+  pack = !off.size ? "all" : on.length === 1 && Object.keys(on[0][2]).every(x => !off.has(x)) ? on[0][0] : "mix"; choice = [...off].sort().join();
+}
+let choice = ""; nameChoice();
+const inPack = s => !off.size || !isStarter(s) || kindsOf(s).some(k => !off.has(k)); // songs people add always play
 const popOf = s => isStarter(s) ? POPULARITY[s.yt] * 1000 : s.pop;
 async function rate(s) { try { const r = await Rarity.find(s.title, s.artist); if (r.length) { s.pop = r[0].rank; saveSongs(); } } catch {} }
 function readLyrics(s) {
@@ -112,7 +123,7 @@ function ensure(s, urgent) {
   })().finally(() => { s.fetching = null; });
 }
 // Loads the chosen pack in the background: saved lyrics first, then the songs for the coming word, then the best-known ones.
-let loading = false, soon = [];
+const AHEAD = touch ? 500 : Infinity; let loading = false, soon = [], ahead = 0; // a phone fetches fewer in advance; a round gets what it needs anyway
 async function loadAll() {
   if (loading) return; loading = true; const have = await savedLyrics;
   for (let n = 1; ; n++) {
@@ -124,7 +135,7 @@ async function loadAll() {
       if (n % 5 === 1) reindex(); await sleep(0); continue;
     }
     if (todo.some(s => s.known)) {
-      if (navigator.connection?.saveData) break; // the player asked their phone to save data: only fetch what a round needs
+      if (navigator.connection?.saveData || ahead++ >= AHEAD) break; // the player asked their phone to save data: only fetch what a round needs
       while (document.hidden || G.phase === "sing" || G.phase === "grab") await sleep(500); // never while someone sings
     }
     const open = todo.filter(s => !s.ready && inPack(s)); if (!open.length) continue; // the pack was changed meanwhile
@@ -136,7 +147,7 @@ async function loadAll() {
 const canPlay = s => (s.ready || (s.known && !s.noLyrics)) && !s.blocked && !s.gone && inPack(s), usable = () => songs.filter(canPlay);
 function reindex() {
   const n = usable().length; version++;
-  $("start").disabled = $("check").disabled = !n; $("start").textContent = n ? `Start with ${n} songs` : loading ? "Loading lyrics…" : "No songs ready";
+  $("start").disabled = $("check").disabled = !n; $("start").textContent = n ? `Start with ${n} song${n === 1 ? "" : "s"}` : KINDS.every(k => off.has(k)) ? "Choose a genre" : loading ? "Loading lyrics…" : "No songs ready";
 }
 const SHOWN = 60; // a page with thousands of rows would freeze a phone
 function renderSongs() {
@@ -361,7 +372,7 @@ const other = t => t === "A" ? "B" : "A", teamName = t => $("name" + t).value.tr
 const fame = s => ((popOf(s) || 5e5) / 1e6) ** 2;
 let easy = { key: "" };
 function easyWords() {
-  const key = version + pack; if (easy.key === key) return easy.list; const list = [];
+  const key = version + "|" + choice; if (easy.key === key) return easy.list; const list = [];
   for (const e of vocab.values()) {
     let score = 0, n = 0; e.songs.forEach((s, i) => { if (canPlay(s)) { const w = e.weights[i]; score += fame(s) * w; if (w >= 1) n++; } });
     if (!score) continue; const w = e.form || [...e.forms].reduce((x, y) => y[1] > x[1] ? y : x)[0];
@@ -383,7 +394,7 @@ function pickWord() {
 const MAX_CANDIDATES = touch ? 300 : 500; // comparing singing with thousands of songs at once would be too slow on a phone
 let candCache = { key: "" };
 function candidates(w) {
-  const key = w + "|" + version + pack; if (candCache.key === key) return candCache.list; const e = vocab.get(Match.norm(w)), scored = [];
+  const key = w + "|" + version + "|" + choice; if (candCache.key === key) return candCache.list; const e = vocab.get(Match.norm(w)), scored = [];
   e?.songs.forEach((s, i) => { if (canPlay(s)) scored.push([fame(s) * e.weights[i], s]); });
   candCache = { key, all: new Set(scored.map(x => x[1])), list: scored.sort((x, y) => y[0] - x[0]).slice(0, MAX_CANDIDATES).map(x => x[1]) }; return candCache.list;
 }
@@ -610,11 +621,32 @@ $("unlock").onclick = () => { locked = {}; micLocked = false; store.set("locked"
 function quit() { logGame(false); clearInterval(timer); mic.stop(); stopAll(); G.phase = "idle"; G.word = ""; wake?.release?.(); wake = null; $("game").hidden = true; $("setup").hidden = false; renderSongs(); }
 const GOALS = { classic: 10, hipster: 300 };
 function setup() { // show the chosen mode, pack and host switch
-  document.querySelector(`[name=mode][value=${mode}]`).checked = true; document.querySelector(`[name=pack][value=${pack}]`).checked = true; $("host").checked = host;
+  document.querySelector(`[name=mode][value=${mode}]`).checked = true; $("host").checked = host;
   $("modeInfo").textContent = hipster() ? "The rarer your song, the more it scores: 10 points for one everyone knows, up to 100 for one nobody has heard of." : "Every correct song is worth 1 point.";
 }
 for (const r of document.querySelectorAll("[name=mode]")) r.onchange = () => { GOALS[mode] = goal(); mode = r.value; store.set("mode", mode); $("goal").value = GOALS[mode]; setup(); };
-for (const r of document.querySelectorAll("[name=pack]")) r.onchange = () => { pack = r.value; store.set("pack", pack); renderSongs(); reindex(); G.next = ""; planNext(); loadAll(); };
+// One button per genre, and under it its kinds. A genre's button switches all its kinds.
+const kindSongs = k => songs.filter(s => isStarter(s) && kindsOf(s).includes(k)).length, openGenres = new Set();
+function chooseKinds(change) { change(); store.set("off", [...off]); nameChoice(); drawGenres(); renderSongs(); reindex(); G.next = ""; planNext(); loadAll(); }
+function drawGenres() {
+  const toggle = (text, state, n, fn) => { const b = document.createElement("button"), c = document.createElement("small"); b.type = "button"; b.className = "tog"; b.setAttribute("aria-pressed", state); b.textContent = text; c.textContent = n; b.append(c); if (/[а-я]/i.test(text)) b.lang = "bg"; b.onclick = fn; return b; };
+  const had = document.activeElement?.closest?.("#genres") && [...$("genres").querySelectorAll("button")].indexOf(document.activeElement);
+  $("genres").replaceChildren(...GENRES.map(([id, name, kinds]) => {
+    const ks = Object.keys(kinds).filter(kindSongs), on = ks.filter(k => !off.has(k)), row = document.createElement("div"); row.className = "genre"; if (!ks.length) { row.hidden = true; return row; }
+    const total = songs.filter(s => isStarter(s) && kindsOf(s).some(k => k in kinds)).length;
+    row.append(toggle(name, !on.length ? "false" : on.length === ks.length ? "true" : "mixed", on.length && on.length < ks.length ? `${on.length} of ${ks.length} kinds` : `${total} songs`, () => chooseKinds(() => { for (const k in kinds) on.length === ks.length ? off.add(k) : off.delete(k); })));
+    if (ks.length > 1) {
+      const more = document.createElement("button"), box = document.createElement("div"), show = openGenres.has(id); more.type = "button"; more.className = "more"; more.textContent = show ? "Hide" : "Choose"; more.setAttribute("aria-expanded", show); more.setAttribute("aria-label", `${show ? "Hide" : "Choose"} kinds of ${name}`);
+      more.onclick = () => { show ? openGenres.delete(id) : openGenres.add(id); drawGenres(); };
+      box.className = "kinds"; box.hidden = !show; box.append(...ks.map(k => toggle(kinds[k], String(!off.has(k)), kindSongs(k), () => chooseKinds(() => { off.has(k) ? off.delete(k) : off.add(k); })))); row.append(more, box);
+    }
+    return row;
+  }));
+  if (had >= 0 && had !== false && had !== undefined) $("genres").querySelectorAll("button")[had]?.focus({ preventScroll: true });
+  const n = usable().length; $("fewSongs").textContent = !n ? "Switch on at least one genre." : n < 40 ? `Only ${n} song${n === 1 ? "" : "s"}: good for fans, but words may be hard.` : "";
+}
+$("allGenres").onclick = () => chooseKinds(() => off.clear());
+$("noGenres").onclick = () => chooseKinds(() => { for (const k of KINDS) off.add(k); for (const g of GENRES) if (g[0] !== "folk") openGenres.add(g[0]); });
 $("host").onchange = () => { host = $("host").checked; store.set("host", host); renderSongs(); };
 $("stats").checked = stats; $("stats").onchange = () => { stats = $("stats").checked; store.set("stats", stats); $("shareHeard").disabled = !stats; };
 $("shareHeard").checked = shareHeard; $("shareHeard").disabled = !stats; $("shareHeard").onchange = () => { shareHeard = $("shareHeard").checked; store.set("shareWords", shareHeard); }; $("statsInfo").hidden = !STATS_URL;
@@ -653,4 +685,4 @@ addEventListener("keydown", e => {
   if (!old || store.get("removed", null)) { localStorage.removeItem("songs"); localStorage.removeItem("knownStarters"); }
   songs = [...store.get("added", []).filter(s => !STARTER_IDS.has(s.yt)), ...STARTER_SONGS.filter(s => !removed.has(s.yt))].map(s => new Song(s));
 }
-$("goal").value = GOALS[mode]; setup(); readWordList(); renderSongs(); reindex(); planNext(); loadAll();
+$("goal").value = GOALS[mode]; setup(); readWordList(); drawGenres(); renderSongs(); reindex(); planNext(); loadAll();

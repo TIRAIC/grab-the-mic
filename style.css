@@ -33,7 +33,15 @@ kbd{font:600 13px "Figtree",sans-serif;opacity:.6;margin-left:8px}
 .pickset span{display:block;text-align:center;font:400 20px/1 var(--show);padding:15px 6px;border-radius:13px}
 .pickset :checked+span{background:var(--sun);color:var(--ink)}.pickset :focus-visible+span{outline:3px solid var(--paper);outline-offset:2px}
 .pickset label{min-width:max-content}
-@media (max-width:560px){.pickset:has([name=pack]){display:grid;grid-template-columns:1fr 1fr}.pickset:has([name=pack]) legend,.pickset label:has([value=all]){grid-column:1/3}}
+.genres{background:var(--ink2);border-radius:18px;padding:12px;margin-bottom:10px}
+.genretop{display:flex;align-items:center;gap:8px;margin-bottom:10px}.genretop h2{flex:1;color:var(--dim);font:14px/1.3 "Figtree",sans-serif;padding-left:4px}
+.genretop button,.more{background:var(--ink);font-size:15px;font-weight:600;padding:8px 14px;min-height:44px}
+#genres{display:grid;gap:8px}.genre{display:grid;grid-template-columns:1fr auto;gap:8px}
+.tog{display:flex;align-items:baseline;justify-content:space-between;gap:10px;text-align:left;font:400 20px/1.1 var(--show);background:transparent;box-shadow:inset 0 0 0 2px var(--line);color:var(--dim)}
+.tog small{font:600 13px/1 "Figtree",sans-serif;white-space:nowrap}
+.tog[aria-pressed=true]{background:var(--sun);color:var(--ink);box-shadow:none}.tog[aria-pressed=mixed]{color:var(--sun);box-shadow:inset 0 0 0 2px var(--sun)}
+.more{min-width:84px}.kinds{grid-column:1/3;display:flex;flex-wrap:wrap;gap:8px;padding:2px 0 10px}.kinds .tog{font:600 16px/1.1 "Figtree",sans-serif;padding:10px 14px;min-height:44px;align-items:center}
+#fewSongs{color:var(--dim);margin:10px 4px 0}#fewSongs:empty{display:none}
 #modeInfo{min-height:3em;margin:0 0 14px}.setupbtns{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:26px}.setupbtns button{flex:1 1 200px;font-weight:700}#installInfo{margin-top:-12px}.rules{margin-bottom:10px}
 .switch{display:flex;gap:12px;align-items:center;min-height:46px;margin-bottom:10px;cursor:pointer}.switch input{width:24px;height:24px;flex:none;accent-color:var(--sun)}
 .startbar{position:fixed;inset:auto 0 0;padding:26px var(--pad) calc(16px + env(safe-area-inset-bottom));display:flex;justify-content:center;background:linear-gradient(transparent,var(--ink) 34%);z-index:3}
