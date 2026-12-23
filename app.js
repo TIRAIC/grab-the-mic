@@ -289,8 +289,17 @@ function send(data) {
   if (!STATS_URL || !stats) return;
   try { fetch(STATS_URL, { method: "POST", mode: "no-cors", credentials: "omit", keepalive: true, body: JSON.stringify({ ...data, pack, mode, phone: touch }) }).catch(() => {}); } catch {}
 }
+// Off until the player allows it: what was heard in a round where no song was recognised, to find the songs that are missing.
+let shareHeard = store.get("shareHeard", false);
+function sendHeard(result) {
+  if (!shareHeard || !stats || !STATS_URL) return;
+  for (const t of new Set(Object.values(G.said))) {
+    const text = (t.toLowerCase().match(/[\p{L}']+/gu) || []).slice(-24).join(" ").slice(-200); // letters only, so no numbers
+    if (text.split(" ").length >= 3) send({ type: "heard", word: G.word, result, text });
+  }
+}
 function logRound(result, song) { // once per round; words that only occur in songs people added stay private
-  if (G.logged || !G.shown) return; G.logged = true; G.played++;
+  if (G.logged || !G.shown) return; G.logged = true; G.played++; if (result === "missed" || result === "other") sendHeard(result);
   if (!vocab.get(Match.norm(G.word))?.songs.some(isStarter)) return;
   send({ type: "round", word: G.word, result, secs: Math.min(3600, Math.round((performance.now() - G.shown) / 100) / 10), hints: G.hints, song: song && isStarter(song) ? song.yt : null, n: G.round });
 }
@@ -298,7 +307,7 @@ function logGame(finished) { if (G.played) send({ type: "game", rounds: G.played
 addEventListener("pagehide", () => logGame(false));
 
 /* ---------- the game ---------- */
-const G = { phase: "idle", round: 0, played: 0, shown: 0, logged: false, hints: 0, hinted: null, score: { A: 0, B: 0 }, word: "", next: "", team: null, tried: [], used: new Set() };
+const G = { phase: "idle", round: 0, played: 0, said: {}, shown: 0, logged: false, hints: 0, hinted: null, score: { A: 0, B: 0 }, word: "", next: "", team: null, tried: [], used: new Set() };
 const other = t => t === "A" ? "B" : "A", teamName = t => $("name" + t).value.trim() || "Team " + t;
 // Words people can place quickly: in the title or chorus of many well-known songs. Best first, for the songs in play.
 const fame = s => ((popOf(s) || 5e5) / 1e6) ** 2;
@@ -389,7 +398,7 @@ let wake = null;
 async function stayAwake() { try { wake = await navigator.wakeLock?.request("screen"); } catch {} }
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && !$("game").hidden) stayAwake(); });
 async function newRound() {
-  if (G.phase === "grab") logRound("skipped"); G.shown = 0; G.logged = false;
+  if (G.phase === "grab") logRound("skipped"); G.shown = 0; G.logged = false; G.said = {};
   clearInterval(timer); stopAll(); G.phase = "loading"; G.won = G.named = G.prize = null; G.cheered = false; G.team = null; G.tried = []; G.song = null; G.hints = 0; G.hinted = null; release(); G.round++; G.word = G.next || pickWord(); G.next = ""; G.used.add(G.word);
   $("word").textContent = ""; $("heard").textContent = ""; ui("Finding the next word…", []); if (!touch) mic.start(langFor(G.word)); const w = G.word;
   await enoughReady(preload(w)); if (G.word !== w || G.phase !== "loading") return;
@@ -429,6 +438,7 @@ async function playExample() {
 function hear(texts, typed) {
   if (checking) return checking.hear?.(texts, typed);
   if (G.phase !== "sing" && G.phase !== "grab") return; if (!typed) $("heard").textContent = "Heard: " + texts[0].split(" ").slice(-12).join(" ");
+  if (G.phase === "sing") G.said[G.team] = texts[0]; // each result holds everything heard since the grab
   const list = candidates(G.word), all = texts.map(t => Match.findMatch(list, t, G.word));
   const m = all.filter(x => x.ok).sort((a, b) => b.top.score - a.top.score)[0];
   if (!m) warm(all[0].ranked);
@@ -515,7 +525,8 @@ function setup() { // show the chosen mode, pack and host switch
 for (const r of document.querySelectorAll("[name=mode]")) r.onchange = () => { GOALS[mode] = goal(); mode = r.value; store.set("mode", mode); $("goal").value = GOALS[mode]; setup(); };
 for (const r of document.querySelectorAll("[name=pack]")) r.onchange = () => { pack = r.value; store.set("pack", pack); loadAll(); renderSongs(); reindex(); };
 $("host").onchange = () => { host = $("host").checked; store.set("host", host); renderSongs(); };
-$("stats").checked = stats; $("stats").onchange = () => { stats = $("stats").checked; store.set("stats", stats); }; $("statsInfo").hidden = !STATS_URL;
+$("stats").checked = stats; $("stats").onchange = () => { stats = $("stats").checked; store.set("stats", stats); $("shareHeard").disabled = !stats; };
+$("shareHeard").checked = shareHeard; $("shareHeard").disabled = !stats; $("shareHeard").onchange = () => { shareHeard = $("shareHeard").checked; store.set("shareHeard", shareHeard); }; $("statsInfo").hidden = !STATS_URL;
 // Install button: Chrome and Edge offer it themselves; iPhones only through the Share menu. Hidden where neither works or when already installed.
 const iphone = /iPhone|iPad/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 let installer = null; const installed = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;

@@ -158,7 +158,21 @@
       }
       [ps, cs] = [cs, ps]; [ph, ch] = [ch, ph]; [pt, ct] = [ct, pt]; [pf, cf] = [cf, pf]; [pw, cw] = [cw, pw];
     }
-    return end < 0 ? null : { song, score, hits, strong, time: W[end].end, line: W[end].line, lag: heard.length - 1 - heardEnd, heardSpan: heardEnd - from + 1, lyricSpan: last - first + 1 };
+    return end < 0 ? null : { song, score, hits, strong, time: W[end].end, line: W[end].line, lag: heard.length - 1 - heardEnd, heardSpan: heardEnd - from + 1, lyricSpan: last - first + 1, end, firstLine: W[at[first]].line };
+  }
+  // "I'm a bad guy" is sung once, near the end; "I'm the bad guy" is the part people mean. So when lines differ only
+  // in small words, use the first place in the song, as for lines that are exactly the same.
+  function usualPlace(m) {
+    const { song, firstLine, line } = m, W = song.words, last = norm(W[m.end].w), by = new Map(), key = new Map();
+    for (const x of W) { if (!by.has(x.line)) by.set(x.line, []); by.get(x.line).push(x); }
+    for (const [l, ws] of by) key.set(l, ws.map(x => norm(x.w)).filter(w => w.length > 2 && !STOP.has(w)).join(" "));
+    const want = []; for (let l = firstLine; l <= line; l++) want.push(key.get(l)); // the lines that were sung
+    if (want.filter(Boolean).join(" ").split(" ").length < 2) return m; // too little to compare
+    for (let l = Math.min(...by.keys()); l < firstLine; l++) {
+      if (!want.every((k, i) => key.get(l + i) === k)) continue;
+      const x = by.get(l + want.length - 1)?.findLast(x => norm(x.w) === last); if (x) return { ...m, time: x.end, line: x.line };
+    }
+    return m;
   }
   // Is this really the song, or only a few words in common? The singer may well be singing a song that is not in the list.
   // Tested by singing lines of songs taken out of the list: a wrong song was accepted 13% of the time with the looser rule used before, 0.4% with this one.
@@ -168,13 +182,20 @@
     const long = top.hits >= 5 && top.score >= 4 && top.hits >= 0.7 * Math.max(top.heardSpan, top.lyricSpan); // or a long piece fits, after some talking
     return most || long;
   }
+  // Several songs can share a line. The one whose title was sung is the likeliest.
+  function titleSung(song, heard) { const t = tokens(song.title || "").map(norm); return t.length > 1 && (" " + heard.map(norm).join(" ") + " ").includes(" " + t.join(" ") + " ") ? 1 : 0; }
   // known: the singer was told which line to sing (mic check), so less proof is enough.
   function findMatch(songs, text, word, known) {
     const heard = tokens(text).slice(-24);
     const ranked = songs.map(s => matchSong(s, heard, word)).filter(Boolean).sort((a, b) => b.score - a.score);
-    const top = ranked[0], margin = top ? top.score - (ranked[1] ? ranked[1].score : 0) : 0;
+    if (ranked.length > 1) {
+      const near = ranked.filter(r => r.score > ranked[0].score - 1), bonus = new Map(near.map(r => [r, r.score + titleSung(r.song, heard)]));
+      const best = near.reduce((x, y) => bonus.get(y) > bonus.get(x) ? y : x), rest = ranked.filter(r => r !== best);
+      ranked.splice(0, ranked.length, best, ...rest); best.lead = bonus.get(best) - Math.max(...rest.slice(0, near.length).map(r => bonus.get(r) ?? r.score));
+    }
+    const top = ranked[0], margin = top ? top.lead ?? top.score : 0;
     const ok = !!top && (known ? top.hits >= 3 && top.strong >= 1 && top.score >= 2.1 : convincing(top, margin, heard.length));
-    return { ok, top, margin, ranked };
+    return { ok, top: ok && !known ? usualPlace(top) : top, margin, ranked };
   }
   const api = { STOP, isBg, tokens, parseLrc, pickRecord, timedWords, similar, hasWord, memorable, playable, bestLine, findMatch, norm };
   if (typeof module !== "undefined") module.exports = api; else root.Match = api;
