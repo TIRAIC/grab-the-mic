@@ -376,9 +376,10 @@ function easyWords() {
   for (const e of vocab.values()) {
     let score = 0, n = 0; e.songs.forEach((s, i) => { if (canPlay(s)) { const w = e.weights[i]; score += fame(s) * w; if (w >= 1) n++; } });
     if (!score) continue; const w = e.form || [...e.forms].reduce((x, y) => y[1] > x[1] ? y : x)[0];
-    if (Match.playable(w)) list.push({ w, score: n >= 3 ? score : n === 2 ? score / 3 : score / 20 }); // one song to find is a hard round
+    if (Match.playable(w)) list.push({ w, n, score: n >= 3 ? score : n === 2 ? score / 3 : score / 20 }); // one song to find is a hard round
   }
-  easy = { key, list: list.sort((x, y) => y.score - x.score).map(x => x.w) }; return easy.list;
+  const shared = list.filter(x => x.n > 1); // with few songs chosen, words of a single song come up only when there is little else
+  easy = { key, list: (shared.length >= 25 ? shared : list).sort((x, y) => y.score - x.score).map(x => x.w) }; return easy.list;
 }
 // A game starts with the easiest words and slowly opens up. Words from the last games wait their turn.
 const TIERS = [[6, 50], [14, 110], [Infinity, 220]];

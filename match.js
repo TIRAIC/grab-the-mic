@@ -178,7 +178,7 @@
   // Tested by singing lines of songs taken out of the list: a wrong song was accepted 13% of the time with the looser rule used before, 0.4% with this one.
   function convincing(top, margin, heardWords) {
     if (top.strong < 2 || margin < 1) return false;
-    const most = top.hits >= 0.6 * heardWords && top.score >= 3.2; // the line explains most of what was heard
+    const most = top.hits >= 0.6 * heardWords && top.score >= 3.6; // the line explains most of what was heard
     const long = top.hits >= 5 && top.score >= 4 && top.hits >= 0.7 * Math.max(top.heardSpan, top.lyricSpan); // or a long piece fits, after some talking
     return most || long;
   }
