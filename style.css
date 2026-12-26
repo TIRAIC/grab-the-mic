@@ -138,3 +138,21 @@ details p{color:var(--dim);margin:0 0 14px}
 @media (prefers-reduced-motion:reduce){*{animation:none!important}}
 @media (max-width:560px){.ctl .big{flex:1 1 40%}[data-phase=over] .go,[data-phase=playing] .ctl .go{flex:1 1 100%}}
 @media (orientation:portrait) and (max-height:700px){[data-phase=playing] #heard{display:none}[data-phase=playing] .mid{gap:8px}[data-phase=playing] #word{line-height:.8}.go,.big{min-height:54px;padding:12px 20px}#tune{font-size:14px}}
+
+/* ---- solo, battles, stats and badges ---- */
+#meOpen{width:100%;font-weight:700;background:none;box-shadow:inset 0 0 0 2px var(--line);color:var(--sun);margin-bottom:10px}
+#setup:not([data-kind=friend]) #friendBox,#setup:not([data-kind=solo]) .solorules,#setup[data-kind=friend] :is(#modePick,#modeInfo,.genres),#setup:not([data-kind=party]) :is(.versus,#partyRules){display:none}
+.rules.one{grid-template-columns:1fr}#friendBox p{color:var(--dim);margin:14px 0}#friendBox p:empty{display:none}#friendNote,#resNote{color:var(--sun)!important}
+#friendBox h2,#result h2,#me h2,#me h3{font:400 24px/1.1 var(--show);margin:26px 0 12px}#friendNote input,#resNote input{width:100%;color:var(--paper)}
+.picker{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-bottom:22px}.picker .tog{flex-direction:column;gap:4px}
+.battle{background:var(--ink2);border-radius:18px;padding:14px 16px;margin-bottom:10px;display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}.battle b{display:block;font:400 22px/1.1 var(--show)}.battle small{color:var(--dim);font-size:15px}
+.battle button{background:var(--ink);font-size:15px;font-weight:600;padding:8px 14px;min-height:44px}.battle .do{background:var(--sun);color:var(--ink)}
+#result{max-width:640px;margin:auto;min-height:100dvh;display:flex;flex-direction:column;justify-content:safe center;padding:calc(28px + env(safe-area-inset-top)) var(--pad) calc(28px + env(safe-area-inset-bottom));gap:14px}
+#resHead{font-size:clamp(44px,13vw,84px);color:var(--sun);outline:none}#resText p{margin:0 0 6px;font-size:19px}#resMore p{margin:0 0 12px}#resNote:empty,#resMore:empty,#resBadges:empty{display:none}#result h2{margin:8px 0 0}#resCtl{justify-content:flex-start}#resCtl .go{flex:1 1 100%}
+#resWords{border-collapse:collapse;width:100%}#resWords :is(th,td){text-align:left;padding:9px 8px;border-bottom:1px solid var(--line)}#resWords th{color:var(--dim);font-weight:600;font-size:14px}#resWords td:first-child{font-weight:700}#resWords td+td{font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--dim)}#resWords .yes{color:var(--sun)}
+#me{width:min(760px,100%);max-width:none;max-height:100dvh;height:100dvh;margin:auto;border:0;background:var(--ink);color:var(--paper);padding:0 var(--pad) calc(24px + env(safe-area-inset-bottom))}#me::backdrop{background:rgba(0,0,0,.6)}#me p{color:var(--dim)}
+.metop{position:sticky;top:0;background:var(--ink);display:flex;justify-content:space-between;align-items:center;padding:calc(12px + env(safe-area-inset-top)) 0 12px;z-index:1}#me .metop h2{margin:0;font-size:32px;color:var(--sun)}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px}.tile{background:var(--ink2);border-radius:18px;padding:14px 16px}.tile b{display:block;font:400 28px/1.1 var(--show)}.tile small{color:var(--dim);font-size:14px}
+.bar{display:grid;grid-template-columns:96px 1fr 44px;gap:10px;align-items:center;margin-bottom:8px}.bar b{text-align:right}.track{background:var(--ink2);border-radius:8px;height:18px;overflow:hidden}.track i{display:block;height:100%;background:var(--sun);border-radius:8px}
+.badges{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}.badge{border-radius:18px;padding:14px;box-shadow:inset 0 0 0 2px var(--line);color:var(--dim);display:flex;flex-direction:column;gap:4px}.badge .icon{font-size:32px;line-height:1.1;filter:grayscale(1);opacity:.55}.badge b{font:400 19px/1.1 var(--show)}.badge small{font-size:14px}.badge em{font:600 13px "Figtree",sans-serif;margin-top:auto}
+.badge.got{background:var(--sun);color:var(--ink);box-shadow:none}.badge.got .icon{filter:none;opacity:1}.badge progress{width:100%;height:8px;accent-color:var(--sun)}

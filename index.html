@@ -5,15 +5,22 @@
 <link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon-180.png">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;700&family=Lilita+One&family=Rubik:wght@900&display=swap">
-<link rel="stylesheet" href="style.css?v=13"></head><body>
+<link rel="stylesheet" href="style.css?v=14"></head><body>
 <main id="setup">
  <div class="hero"><h1>Grab<br>the Mic</h1><svg class="mic"  viewBox="0 0 120 220" aria-hidden="true"><path d="M38 92h44l-10 112a12 12 0 0 1-24 0z" fill="#fff5e1"/><path d="M60 92h22l-10 112a12 12 0 0 1-12 11z" fill="#d9cdb4"/><circle cx="60" cy="50" r="46" fill="#b9b2df"/><path d="M20 28h80M14 50h92M20 72h80M38 10v80M60 4v92M82 10v80" stroke="#15122e" stroke-width="4" opacity=".55"/><rect x="28" y="84" width="64" height="18" rx="9" fill="#ff5f3c"/><rect x="54" y="118" width="12" height="24" rx="6" fill="#15122e"/></svg></div>
  <p>A word appears. Grab the mic, sing a line that has it, and the real song joins in where you are.</p>
+ <button type="button" id="meOpen"></button>
  <p id="support" hidden></p>
- <fieldset class="pickset"><legend>Mode</legend><label><input type="radio" name="mode" value="classic"><span>Classic</span></label><label><input type="radio" name="mode" value="hipster"><span>Hipster</span></label></fieldset>
+ <fieldset class="pickset"><legend>How do you want to play?</legend><label><input type="radio" name="kind" value="party" checked><span>Same room</span></label><label><input type="radio" name="kind" value="solo"><span>Solo</span></label><label><input type="radio" name="kind" value="friend"><span>Friend battle</span></label></fieldset>
+ <section id="friendBox"><p>Sing 5 words, then send a friend the link. They sing the same words and try to beat you, then send you theirs. First to win 3 rounds wins the battle.</p><p id="friendNote" aria-live="polite"></p>
+ <div class="rules one"><label>Your name<input id="myName" maxlength="14" placeholder="Player" autocomplete="nickname"></label></div>
+ <h2 id="battlesHead" hidden>Your battles</h2><div id="battles"></div>
+ <h2>Songs for your words</h2><p id="pointsInfo"></p><div id="friendGenres"></div></section>
+ <fieldset class="pickset" id="modePick"><legend>Mode</legend><label><input type="radio" name="mode" value="classic"><span>Classic</span></label><label><input type="radio" name="mode" value="hipster"><span>Hipster</span></label></fieldset>
  <p id="modeInfo" aria-live="polite"></p>
  <div class="versus"><label style="--c:var(--a)">Team 1<input id="nameA" value="Girls" maxlength="14" autocomplete="off"></label><label style="--c:var(--b)">Team 2<input id="nameB" value="Boys" maxlength="14" autocomplete="off"></label></div>
- <div class="rules"><label>Seconds to sing<input id="secs" type="number" inputmode="numeric" min="4" max="30" value="10"></label><label>Points to win<input id="goal" type="number" inputmode="numeric" min="1" max="2000" value="10"></label></div>
+ <div class="solorules"><fieldset class="pickset"><legend>Words in a game</legend><label><input type="radio" name="soloWords" value="10"><span>10</span></label><label><input type="radio" name="soloWords" value="20"><span>20</span></label></fieldset><div class="rules one"><label>Seconds for each word<input id="soloSecs" type="number" inputmode="numeric" min="10" max="60" value="30"></label></div></div>
+ <div class="rules" id="partyRules"><label>Seconds to sing<input id="secs" type="number" inputmode="numeric" min="4" max="30" value="10"></label><label>Points to win<input id="goal" type="number" inputmode="numeric" min="1" max="2000" value="10"></label></div>
  <section class="genres" aria-labelledby="genresTitle"><div class="genretop"><h2 id="genresTitle">Songs to play with</h2><button type="button" id="allGenres">All on</button><button type="button" id="noGenres">All off</button></div><div id="genres"></div><p id="fewSongs" aria-live="polite"></p></section>
  <div class="setupbtns"><button type="button" id="check" disabled>Mic check</button><button type="button" id="install" hidden>Add to desktop</button></div>
  <p id="installInfo" aria-live="polite" hidden></p>
@@ -35,6 +42,8 @@
  <div class="foot"><div class="ctl" id="ctl"></div>
  <form class="ctl" id="typed"><input id="line" placeholder="Mic missed it? Type the line" autocomplete="off"><button>Match</button></form></div>
 </main>
+<main id="result" hidden><h1 id="resHead" tabindex="-1"></h1><div id="resText"></div><h2 id="resNew" hidden></h2><ul class="badges" id="resBadges"></ul><table id="resWords"></table><div id="resMore"></div><p id="resNote" aria-live="polite"></p><div class="ctl" id="resCtl"></div></main>
+<dialog id="me" aria-labelledby="meHead"><div class="metop"><h2 id="meHead">Your stats</h2><button type="button" id="meClose">Close</button></div><div id="meBody"></div></dialog>
 <div id="stage"></div><div id="sync" hidden></div><canvas id="confetti" hidden></canvas>
-<script src="songs.js?v=13"></script><script src="words.js?v=13"></script><script src="genres.js?v=13"></script><script src="match.js?v=13"></script><script src="rarity.js?v=13"></script><script src="app.js?v=13"></script>
+<script src="songs.js?v=14"></script><script src="words.js?v=14"></script><script src="genres.js?v=14"></script><script src="match.js?v=14"></script><script src="rarity.js?v=14"></script><script src="app.js?v=14"></script><script src="alone.js?v=14"></script>
 </body></html>

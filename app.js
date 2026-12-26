@@ -40,7 +40,8 @@ const lyrics = {
   }
 };
 let host = store.get("host", false), mode = store.get("mode", "classic");
-const hipster = () => mode === "hipster", isStarter = s => s.yt in POPULARITY;
+let kind = "party"; // or "solo" or "friend", see alone.js
+const hipster = () => mode === "hipster" && kind !== "friend", isStarter = s => s.yt in POPULARITY;
 // Genres and their kinds can each be switched off. What is off is saved, so genres added later start switched on.
 const KINDS = GENRES.flatMap(([, , kinds]) => Object.keys(kinds)), kindsBy = new Map();
 for (const [k, list] of Object.entries(ARTIST_KINDS)) for (const a of list.split("|")) if (a) kindsBy.set(a, [...(kindsBy.get(a) || []), k]);
@@ -50,10 +51,10 @@ let off = new Set(store.get("off", null) || (p => { // until now one pack was ch
 // For statistics and as a key for what was worked out for this choice: "all", one whole genre, or a mix.
 function nameChoice() {
   const on = GENRES.filter(([, , k]) => Object.keys(k).some(x => !off.has(x)));
-  pack = !off.size ? "all" : on.length === 1 && Object.keys(on[0][2]).every(x => !off.has(x)) ? on[0][0] : "mix"; choice = [...off].sort().join();
+  pack = !off.size ? "all" : on.length === 1 && Object.keys(on[0][2]).every(x => !off.has(x)) ? on[0][0] : "mix"; choice = [...off].sort().join() + (kind === "friend" ? "|friend" : "");
 }
 let choice = ""; nameChoice();
-const inPack = s => !off.size || !isStarter(s) || kindsOf(s).some(k => !off.has(k)); // songs people add always play
+const inPack = s => kind === "friend" && !isStarter(s) ? false : !off.size || !isStarter(s) || kindsOf(s).some(k => !off.has(k)); // songs people add always play
 const popOf = s => isStarter(s) ? POPULARITY[s.yt] * 1000 : s.pop;
 async function rate(s) { try { const r = await Rarity.find(s.title, s.artist); if (r.length) { s.pop = r[0].rank; saveSongs(); } } catch {} }
 function readLyrics(s) {
@@ -147,7 +148,7 @@ async function loadAll() {
 const canPlay = s => (s.ready || (s.known && !s.noLyrics)) && !s.blocked && !s.gone && inPack(s), usable = () => songs.filter(canPlay);
 function reindex() {
   const n = usable().length; version++;
-  $("start").disabled = $("check").disabled = !n; $("start").textContent = n ? `Start with ${n} song${n === 1 ? "" : "s"}` : KINDS.every(k => off.has(k)) ? "Choose a genre" : loading ? "Loading lyrics…" : "No songs ready";
+  $("start").disabled = $("check").disabled = !n; $("start").textContent = n && kind === "friend" ? startText() : n ? `Start with ${n} song${n === 1 ? "" : "s"}` : KINDS.every(k => off.has(k)) ? "Choose a genre" : loading ? "Loading lyrics…" : "No songs ready";
 }
 const SHOWN = 60; // a page with thousands of rows would freeze a phone
 function renderSongs() {
@@ -353,7 +354,7 @@ const STATS_URL = location.hostname === "localhost" ? "http://localhost:8787/add
 let stats = store.get("stats", !(navigator.globalPrivacyControl || navigator.doNotTrack === "1"));
 function send(data) {
   if (!STATS_URL || !stats) return;
-  try { fetch(STATS_URL, { method: "POST", mode: "no-cors", credentials: "omit", keepalive: true, body: JSON.stringify({ ...data, pack, mode, phone: touch }) }).catch(() => {}); } catch {}
+  try { fetch(STATS_URL, { method: "POST", mode: "no-cors", credentials: "omit", keepalive: true, body: JSON.stringify({ ...data, pack, mode: hipster() ? "hipster" : "classic", phone: touch }) }).catch(() => {}); } catch {}
 }
 // Off until the player allows it: what was heard in a round where no song was recognised, to find the songs that are missing,
 // and what was heard next to the line it turned out to be, to learn which mistakes the browser makes.
@@ -437,7 +438,7 @@ function shortlist(texts, word) {
   return best;
 }
 // Choose the next word early, so its songs can load while the current one plays.
-function planNext() { if (!G.next) G.next = pickWord(); if (!G.next) return; soon = candidates(G.next).slice(0, 40); for (const s of soon.slice(0, PRELOAD)) ensure(s, true); }
+function planNext() { if (kind !== "party" && G.round && G.round >= G.total) return; if (!G.next) G.next = (kind !== "party" && alone.word(G.round + 1)) || pickWord(); if (!G.next) return; soon = candidates(G.next).slice(0, 40); for (const s of soon.slice(0, PRELOAD)) ensure(s, true); }
 const bestTime = (s, w) => Math.max(0, s.lines[Match.bestLine(s, w)].t + offsetOf(s));
 function preload(w) {
   const next = candidates(w).filter(s => s.ready).slice(0, PRELOAD);
@@ -462,16 +463,16 @@ function fitWord() {
   for (const el of [$("word"), $("word2")]) { el.textContent = $("word").textContent; el.style.fontSize = "100px"; const w = el.offsetWidth; el.style.fontSize = Math.max(20, Math.min(max, 100 * box / w * 0.97)) + "px"; }
 }
 function ui(msg, buttons) {
-  const g = $("game"), p = G.phase, m = p === "playing" && G.won; g.dataset.phase = p === "over" && G.named ? "playing" : p; // the example uses the same layout as a win
+  const g = $("game"), p = G.phase, m = p === "playing" && G.won; $("tB").hidden = kind === "solo" || (kind === "friend" && !G.theirs); g.dataset.phase = p === "over" && G.named ? "playing" : p; // the example uses the same layout as a win
   if (G.team) g.dataset.team = G.team; else delete g.dataset.team; delete g.dataset.win;
   $("msg").textContent = msg; $("ctl").replaceChildren(...(G.tap && (p === "playing" || p === "over") ? [G.tap] : []), ...buttons);
   const sung = (p === "playing" || p === "over") && PHASE_SONG(); $("song").hidden = !sung; if (sung) { const b = document.createElement("b"); b.textContent = sung.title; $("song").replaceChildren(b, sung.artist); }
   $("prize").hidden = !(p === "playing" && hipster() && G.prize); if (!$("prize").hidden) { $("prize").textContent = G.prize.name; $("prize").dataset.points = G.prize.points; }
   $("ask").hidden = p !== "ask";
-  $("typed").hidden = p !== "sing" || (touch && SR && isSecureContext && !mic.blocked); // no time to type on a phone unless the mic is out
+  $("typed").hidden = p !== "sing" || (touch && kind === "party" && SR && isSecureContext && !mic.blocked); // no time to type on a phone unless the mic is out
   $("tune").hidden = !(host && m && !locked[m.song.yt]);
   if (!$("tune").hidden) $("tuneText").textContent = `Not in time? Drag the video to where “${m.song.lines[m.line].text}” starts.`;
-  for (const t of ["A", "B"]) { const d = $("t" + t); d.querySelector(".n").textContent = teamName(t); d.querySelector(".score").textContent = G.score[t]; $("zone" + t).firstChild.textContent = teamName(t); }
+  for (const t of ["A", "B"]) { const d = $("t" + t); d.querySelector(".n").textContent = kind === "party" ? teamName(t) : t === "A" ? `Word ${G.round} of ${G.total}` : kind === "friend" ? friendName(match) : ""; d.querySelector(".score").textContent = G.score[t]; $("zone" + t).firstChild.textContent = teamName(t); }
   showRate(); showHint(); fitWord(); if ($("stage").classList.contains("show")) placeStage();
 }
 const PHASE_SONG = () => G.won ? G.won.song : G.named;
@@ -498,21 +499,21 @@ async function stayAwake() { try { wake = await navigator.wakeLock?.request("scr
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && !$("game").hidden) stayAwake(); });
 async function newRound() {
   if (G.phase === "grab") logRound("skipped"); flushPair(); G.heardWin = null; G.rated = false; G.shown = 0; G.logged = false; G.said = {};
-  clearInterval(timer); stopAll(); G.phase = "loading"; G.won = G.named = G.prize = null; G.cheered = false; G.team = null; G.tried = []; G.song = null; G.hints = 0; G.hinted = null; G.last = null; G.looked = new Set(); G.want = []; G.extra = 0; G.paused = null; release(); G.round++; G.word = G.next || pickWord(); G.next = ""; G.used.add(G.word);
+  clearInterval(timer); stopAll(); G.phase = "loading"; G.won = G.named = G.prize = null; G.cheered = false; G.team = null; G.tried = []; G.song = null; G.hints = 0; G.hinted = null; G.last = null; G.looked = new Set(); G.want = []; G.extra = 0; G.paused = null; release(); G.round++; G.word = (kind !== "party" && alone.word(G.round)) || G.next || pickWord(); G.next = ""; G.used.add(G.word);
   $("word").textContent = ""; $("heard").textContent = ""; ui("Finding the next word…", []); if (!touch) mic.start(langFor(G.word)); const w = G.word;
   await Promise.race([Promise.all(candidates(w).slice(0, PRELOAD).map(s => ensure(s, true))), sleep(8000)]); if (G.word !== w || G.phase !== "loading") return;
-  if (candidates(w).length && !candidates(w).some(s => s.ready)) { G.phase = "over"; mic.stop(); return ui("The lyrics did not arrive. Check your internet connection.", [btn("Try again", newRound, "N", "go"), btn("Quit", quit)]); }
+  if (candidates(w).length && !candidates(w).some(s => s.ready)) { G.phase = "over"; mic.stop(); return ui("The lyrics did not arrive. Check your internet connection.", [btn("Try again", () => { if (kind !== "party") G.round--; newRound(); }, "", "go"), btn("Quit", quit)]); }
   await enoughReady(preload(w)); if (G.word !== w || G.phase !== "loading") return;
-  if (!candidates(w).length) return newRound(); // every video for it turned out to be blocked
-  G.phase = "ready"; ui(touch ? "Put the phone between you. Hands off!" : "One player from each team. Hands off the mic!", [btn("Show the word", reveal, "Space", "go"), btn("Quit", quit)]);
+  if (!candidates(w).length) return kind === "party" ? newRound() : alone.unplayable(); // every video for it turned out to be blocked
+  G.phase = "ready"; ui(kind !== "party" ? `You get ${alone.secs()} seconds to sing a line with the word.${kind === "friend" && pack !== "all" ? ` Only ${genreName(pack)} songs count.` : ""}` : touch ? "Put the phone between you. Hands off!" : "One player from each team. Hands off the mic!", [btn("Show the word", reveal, "Space", "go"), btn("Quit", quit)]);
 }
-function reveal() { G.phase = "grab"; G.shown = performance.now(); G.warmed = 0; mic.start(langFor(G.word)); mic.mark(); $("word").textContent = G.word; grabUi(); hintTimer(); }
+function reveal() { if (kind !== "party") return alone.reveal(); G.phase = "grab"; G.shown = performance.now(); G.warmed = 0; mic.start(langFor(G.word)); mic.mark(); $("word").textContent = G.word; grabUi(); hintTimer(); }
 const grabUi = () => ui("", [...(G.hints < 2 ? [btn("Hint", hint, "H")] : []), btn("Skip word", newRound, "N")]);
 // Stuck? First the artist of the best-known song with the word, then its title. They also come by themselves.
 const HINT_AFTER = 60; let hintClock = 0;
 function hintTimer() { clearTimeout(hintClock); if (G.phase === "grab" && G.hints < 2) hintClock = setTimeout(() => { if (G.phase === "grab") hint(); }, HINT_AFTER * 1000); }
 function addHint() { G.hinted = G.hinted && !G.hinted.blocked ? G.hinted : candidates(G.word)[0] || null; if (G.hinted && G.hints < 2) G.hints++; }
-function hint() { if (G.phase !== "grab") return; addHint(); grabUi(); hintTimer(); }
+function hint() { if (kind !== "party" && G.phase === "sing" && G.hints < 2) { addHint(); return alone.turnUi(); } if (G.phase !== "grab") return; addHint(); grabUi(); hintTimer(); }
 function showHint() {
   const s = G.hinted, on = s && G.hints && (G.phase === "grab" || G.phase === "sing"); $("game").classList.toggle("hinted", !!on);
   for (const el of [$("hint"), $("hint2")]) { el.hidden = !on; if (on) { const b = document.createElement("b"); b.textContent = G.hints > 1 ? s.title : s.artist; el.replaceChildren(G.hints > 1 ? s.artist : "There is one by", b); } }
@@ -520,21 +521,25 @@ function showHint() {
 function grab(t) {
   G.phase = "sing"; G.team = t; G.tried.push(t); G.last = G.likely = null; clearTimeout(G.settle); mic.mark(); $("heard").textContent = "";
   ui(teamName(t) + ", sing it!", [btn(touch ? "Correct" : "Correct, song not in the list", () => win(null), "P"), btn("Wrong", miss, "X")]);
-  clock(Math.max(4, +$("secs").value || 10), () => { // a song that was just heard, or its last words, may still be on their way
-    if (G.likely?.()) return; if (G.looking || (G.last && performance.now() - G.last.at < 1500)) setTimeout(() => { if (G.phase === "sing" && G.team === t && !G.likely?.()) miss(); }, 1200); else miss(); });
+  clock(Math.max(4, +$("secs").value || 10), () => timeUp(t));
 }
-function miss() { if (G.phase !== "sing") return; const o = other(G.team); if (!G.tried.includes(o)) { addHint(); return grab(o); } // the second team gets a hint
-  clearInterval(timer); mic.stop(); logRound("missed"); G.phase = "over"; G.team = null; overUi("Nobody got it."); playExample().then(planNext); }
-const overUi = t => ui(t, [btn("Next word", newRound, "N", "go")]);
+function timeUp(t) { // a song that was just heard, or its last words, may still be on their way
+  if (G.likely?.()) return; const { round } = G; if (G.looking || (G.last && performance.now() - G.last.at < 1500)) setTimeout(() => { if (G.phase === "sing" && G.round === round && G.team === t && !G.likely?.()) miss(); }, 1200); else miss();
+}
+function miss() { if (G.phase !== "sing") return; const o = other(G.team); if (kind === "party" && !G.tried.includes(o)) { addHint(); return grab(o); } // the second team gets a hint
+  clearInterval(timer); mic.stop(); logRound("missed"); G.phase = "over"; G.team = null; if (kind !== "party") alone.mark(); overUi(nobody()); playExample().then(planNext); }
+const nobody = () => kind === "party" ? "Nobody got it." : "Not this one.";
+const nextBtn = () => btn(kind !== "party" && G.round >= G.total ? "See the result" : "Next word", goOn, "N", "go"), overUi = t => ui(t, [nextBtn()]);
+function goOn() { if (kind === "party") newRound(); else alone.next(); }
 // Nobody got it: play the best-known song with the word, from the line that has it.
 async function playExample() {
   const w = G.word, on = () => G.phase === "over" && G.word === w;
   for (const s of new Set([G.hinted, ...candidates(w).slice(0, 4)])) {
     if (!s || s.blocked) continue; await ensure(s, true); if (!on()) return; if (!s.ready) continue; const from = Math.max(0, bestTime(s, w) - 0.5), e = prepare(s, from);
     const ok = await e.ready; if (!on()) return; if (!ok || s.blocked) continue;
-    G.named = s; overUi("Nobody got it. You could have sung:"); $("heard").textContent = "";
+    G.named = s; overUi(nobody() + " You could have sung:"); $("heard").textContent = "";
     const t0 = performance.now(); if (await joinAt(s, () => from + (performance.now() - t0) / 1000) || !on()) return;
-    G.named = null; overUi("Nobody got it.");
+    G.named = null; overUi(nobody());
   }
 }
 function hear(texts, typed, at = performance.now()) {
@@ -579,7 +584,7 @@ function warm(ranked) {
 }
 // The song starts as soon as a line is recognised, even if nobody pressed A or L; then we ask who sang.
 async function win(m, delay, typed) {
-  if (!m && hipster()) return askSong(); logRound(m ? "song" : "other", m?.song);
+  G.took = performance.now() - G.shown; if (!m && hipster()) return askSong(); logRound(m ? "song" : "other", m?.song);
   const at = performance.now(); clearInterval(timer); mic.stop(); G.phase = "playing"; G.won = m; G.prize = m && hipster() ? Rarity.tier(popOf(m.song), !isStarter(m.song) && Match.isBg(m.song.title + m.song.artist)) : { points: 1 };
   if (G.team) award(G.team); else showWin();
   planNext(); if (m) await playFrom(m, delay, typed, at);
@@ -609,10 +614,10 @@ function otherSong() {
   const leave = (song, next) => () => { if (G.won || G.team !== team) return; sendRate(false, song); G.heardWin = null; next(); };
   ui("Which song was it?", [
     ...close.map(r => btn(`${r.song.title}, ${r.song.artist}`, leave(r.song, () => { if (!h.typed) sendPair(r, h.text); G.won = r; G.prize = hipster() ? Rarity.tier(popOf(r.song), !isStarter(r.song) && Match.isBg(r.song.title + r.song.artist)) : { points: 1 }; award(team); playFrom(r, 0, true); }), "", "pick")),
-    btn("Another song", leave(null, () => { if (hipster()) return askSong(); G.prize = { points: 1 }; award(team); }), "", "pick"),
+    ...(kind === "friend" ? [] : [btn("Another song", leave(null, () => { if (hipster()) return askSong(); G.prize = { points: 1 }; award(team); }), "", "pick")]),
     btn("No song, take the point back", leave(null, () => { mic.start(langFor(G.word)); G.phase = "sing"; miss(); }))]);
 }
-const goal = () => Math.max(1, +$("goal").value || GOALS[mode]);
+const goal = () => kind !== "party" ? Infinity : Math.max(1, +$("goal").value || GOALS[mode]);
 // Hipster mode, song not in the list: name it and look up how rare it is.
 function askSong() {
   clearInterval(timer); mic.stop(); G.phase = "ask"; $("askTitle").value = $("askArtist").value = ""; $("heard").textContent = ""; askChoices("What song was that?", []); $("askTitle").focus();
@@ -629,11 +634,12 @@ $("ask").onsubmit = async e => {
   askChoices(failed ? "The lookup did not answer. You decide:" : "Not found. Check the spelling, or you decide:", [btn("Nobody else knows it: 100", () => namedSong(typed, Rarity.tier(1)), "", "pick"), btn("Others know it too: 30", () => namedSong(typed, Rarity.UNKNOWN), "", "pick")]);
 };
 function showWin() {
+  if (kind !== "party") alone.mark();
   const t = G.team, m = G.won, done = t && G.score[t] >= goal(), colors = ["#ffd23f", "#fff5e1", t === "B" ? "#3fc8ff" : "#ff5f3c"];
   const nudges = host && m && !micLocked && !locked[m.song.yt] ? [btn("Song is ahead", () => nudge(-0.25), "←", "nudge"), btn("Song is behind", () => nudge(0.25), "→", "nudge")] : [];
   if (!t) return ui("Who sang it?", [btn(teamName("A"), () => award("A"), "A", "big A"), btn(teamName("B"), () => award("B"), "L", "big B"), ...nudges]);
-  ui((done ? `${teamName(t)} win the game!` : hipster() ? `+${G.prize.points} for ${teamName(t)}` : `Point to ${teamName(t)}!`), [done ? btn("Play again", quit, "", "go") : btn("Next word", newRound, "N", "go"), ...nudges]);
-  if (done) { $("game").dataset.win = t; logGame(true); }
+  ui((done ? `${teamName(t)} win the game!` : hipster() ? `+${G.prize.points}${kind === "party" ? ` for ${teamName(t)}` : ""}` : kind === "party" ? `Point to ${teamName(t)}!` : `Right, in ${(G.took / 1000).toFixed(1)} s!`), [done ? btn("Play again", quit, "", "go") : nextBtn(), ...nudges]);
+  if (done) { $("game").dataset.win = t; if (G.played) { me.party++; earn(); } logGame(true); }
   if (!G.cheered) { G.cheered = true; confetti(colors, done ? 220 : 90); }
 }
 // Move the playing song; for sung lines, also remember it as this setup's mic delay.
@@ -665,13 +671,14 @@ $("perfect").onclick = () => {
   showWin(); $("heard").textContent = `Timing locked for ${s.title}.`;
 };
 $("unlock").onclick = () => { locked = {}; micLocked = false; store.set("locked", locked); store.set("micLocked", false); renderSongs(); };
-function quit() { flushPair(); G.heardWin = null; logGame(false); clearInterval(timer); mic.stop(); stopAll(); G.phase = "idle"; G.word = ""; wake?.release?.(); wake = null; $("game").hidden = true; $("setup").hidden = false; renderSongs(); }
+function quit() { if (kind !== "party") alone.leave(); flushPair(); G.heardWin = null; logGame(false); clearInterval(timer); mic.stop(); stopAll(); G.phase = "idle"; G.word = ""; wake?.release?.(); wake = null; $("game").hidden = true; $("setup").hidden = false; renderSongs(); reindex(); }
 const GOALS = { classic: 10, hipster: 300 };
 function setup() { // show the chosen mode, pack and host switch
   document.querySelector(`[name=mode][value=${mode}]`).checked = true; $("host").checked = host;
   $("modeInfo").textContent = hipster() ? "The rarer your song, the more it scores: 10 points for one everyone knows, up to 100 for one nobody has heard of." : "Every correct song is worth 1 point.";
+  if (kind === "solo") $("modeInfo").textContent = "Get more than half the words right to win. " + (hipster() ? "Rarer songs score more." : "Points you earn unlock genres for battles with friends.");
 }
-for (const r of document.querySelectorAll("[name=mode]")) r.onchange = () => { GOALS[mode] = goal(); mode = r.value; store.set("mode", mode); $("goal").value = GOALS[mode]; setup(); };
+for (const r of document.querySelectorAll("[name=mode]")) r.onchange = () => { if (kind === "party") GOALS[mode] = goal(); mode = r.value; store.set("mode", mode); $("goal").value = GOALS[mode]; setup(); };
 // One button per genre, and under it its kinds. A genre's button switches all its kinds.
 const kindSongs = k => songs.filter(s => isStarter(s) && kindsOf(s).includes(k)).length, openGenres = new Set();
 function chooseKinds(change) { change(); store.set("off", [...off]); nameChoice(); drawGenres(); renderSongs(); reindex(); G.next = ""; planNext(); loadAll(); }
@@ -709,10 +716,11 @@ $("install").onclick = async () => {
   if ((await p.userChoice).outcome !== "accepted") { $("installInfo").hidden = false; $("installInfo").textContent = "Not added. You can still do it from the browser's menu."; }
 };
 $("check").onclick = () => micCheck();
-$("start").onclick = () => { if (SR && isSecureContext && !mic.blocked && !micLocked && !store.get("micChecked", false)) micCheck(startGame); else startGame(); };
+$("start").onclick = () => kind === "friend" ? go() : begin();
+function begin() { if (SR && isSecureContext && !mic.blocked && !micLocked && !store.get("micChecked", false)) micCheck(startGame); else startGame(); }
 function startGame() {
   endCheck(); if (hipster()) for (const s of songs) if (!isStarter(s) && !s.pop) rate(s);
-  G.round = G.played = 0; G.score = { A: 0, B: 0 }; $("setup").hidden = true; $("game").hidden = false; scrollTo(0, 0); stayAwake(); for (const id of [...pool.keys()]) drop(id); newRound();
+  G.round = G.played = 0; G.score = { A: 0, B: 0 }; if (kind !== "party") alone.begin(); $("setup").hidden = true; $("game").hidden = false; scrollTo(0, 0); stayAwake(); for (const id of [...pool.keys()]) drop(id); if (kind !== "party" && G.round >= G.total) alone.finish(); else newRound();
 }
 $("typed").onsubmit = e => { e.preventDefault(); const v = $("line").value; $("line").value = ""; hear([v], true); };
 addEventListener("keydown", e => {
@@ -720,11 +728,11 @@ addEventListener("keydown", e => {
   if (p === "playing" && G.team && !G.won && G.rated && !G.named && G.heardWin) return; // choosing which song it was
   if (p === "playing" && (k === "arrowleft" || k === "arrowright")) { e.preventDefault(); return nudge(k === "arrowleft" ? -0.25 : 0.25); }
   if (k === " " && p === "ready") { e.preventDefault(); reveal(); }
-  else if (p === "grab" && k === "h") hint();
+  else if ((p === "grab" || (p === "sing" && kind !== "party")) && k === "h") hint();
   else if (p === "grab" && (k === "a" || k === "l")) grab(k === "a" ? "A" : "B");
   else if (p === "playing" && !G.team && (k === "a" || k === "l")) award(k === "a" ? "A" : "B");
-  else if (p === "sing" && k === "x") miss(); else if (p === "sing" && k === "p") { e.preventDefault(); win(null); }
-  else if (k === "n" && (p === "grab" || p === "over" || (p === "playing" && G.team && Math.max(G.score.A, G.score.B) < goal()))) newRound();
+  else if (p === "sing" && k === "x") miss(); else if (p === "sing" && k === "p" && kind !== "friend") { e.preventDefault(); win(null); }
+  else if (k === "n" && (p === "grab" || p === "over" || (p === "playing" && G.team && Math.max(G.score.A, G.score.B) < goal()))) goOn();
 });
 // The starter songs minus the ones this player removed, plus their own.
 {
