@@ -17,7 +17,7 @@ const STARTER_IDS = new Set(STARTER_SONGS.map(s => s.yt));
 // A song keeps its lyrics as plain text. Lines and words are worked out when a round needs them and dropped afterwards, so thousands of songs fit in memory.
 const unpacked = new Set();
 class Song {
-  constructor({ artist, title, yt, pop }) { Object.assign(this, { artist, title, yt, pop }); this.order = (popOf(this) || 5e5) * (0.8 + Math.random() * 0.2); this.lrc = null; }
+  constructor({ artist, title, yt, pop }) { Object.assign(this, { artist, title, yt, pop }); this.fame = popOf(this) || 5e5; this.order = this.fame * (0.8 + Math.random() * 0.2); this.lrc = null; }
   get ready() { return this.lrc !== null; }
   unpack() { if (!this.parts && this.ready) { this.parts = readLyrics(this); unpacked.add(this); } return this.parts || {}; }
   get lines() { return this.unpack().lines; }
@@ -212,7 +212,7 @@ function prepare(s, at) {
 }
 // Offset between lyric time and video time, set with the Sync button.
 const offsetOf = s => offsets[s.yt] ?? (TIMING[s.yt] || [0, 0])[1];
-function stopAll() { for (const e of pool.values()) { e.live = false; e.box.className = ""; try { e.p.pauseVideo(); } catch {} } $("stage").classList.remove("show"); $("slot").hidden = true; }
+function stopAll() { dropTap(); for (const e of pool.values()) { e.live = false; e.box.className = ""; try { e.p.pauseVideo(); } catch {} } $("stage").classList.remove("show"); $("slot").hidden = true; }
 // The stage never moves in the DOM (that would reload every video); it is laid over #slot instead.
 function placeStage() {
   const st = $("stage"), inGame = !$("game").hidden; $("slot").hidden = !inGame; st.style.cssText = "";
@@ -222,11 +222,21 @@ function placeStage() {
 for (const ev of ["resize", "scroll"]) addEventListener(ev, () => $("stage").classList.contains("show") && placeStage());
 async function joinAt(s, targetNow) { // targetNow() = video second that matches the singer right now
   let e = pool.get(s.yt); if (e) { pool.delete(s.yt); pool.set(s.yt, e); } else e = prepare(s, targetNow());
-  e.live = true; await e.ready;
-  if (!e.live || !e.p || s.blocked) return false;
-  e.box.className = "active"; $("stage").classList.add("show"); placeStage();
-  e.token = {}; follow(e, s, targetNow, e.token); return true;
+  e.live = true; const show = () => { e.box.className = "active"; $("stage").classList.add("show"); placeStage(); };
+  if (touch && !e.settled) { // some phones do not start a video by themselves: show it with a button instead of waiting in the dark
+    await Promise.race([e.ready, sleep(3500)]); if (!e.live) return false; if (!e.settled && !s.blocked) { show(); askTap(e, s, targetNow); }
+  }
+  await e.ready; if (!e.live || !e.p || s.blocked) { if (G.tap?.of === e) dropTap(); return false; }
+  if (touch) await mic.closed; if (!e.live) return false; // while Android still listens, it pauses a video that starts
+  show(); e.token = {}; follow(e, s, targetNow, e.token); return true;
 }
+// A tap may always start sound, so this button is the way out when the phone refuses to do it alone.
+function askTap(e, s, targetNow) {
+  if ($("game").hidden) return say("Tap the video to turn the sound on"); if (G.tap?.of === e) return; dropTap();
+  const b = btn("▶ Play the song", () => { dropTap(); try { e.p.unMute(); e.p.setVolume(100); e.p.seekTo(Math.max(0, targetNow() + lead), true); e.p.playVideo(); } catch {} if (e.settled && e.live) { e.token = {}; follow(e, s, targetNow, e.token); } }, "", "go tap");
+  b.of = e; G.tap = b; $("ctl").prepend(b);
+}
+function dropTap() { G.tap?.remove(); G.tap = null; }
 // Jump to the singer's place, then check the song really plays there; retry if it is stuck or off.
 async function follow(e, s, targetNow, token) {
   const on = () => e.live && e.token === token; let quiet = false;
@@ -240,11 +250,16 @@ async function follow(e, s, targetNow, token) {
     }
     if (!on()) return;
     // iPhones may refuse sound that did not start with a tap: keep the song in time without sound and ask for one.
-    if (took >= 1.5) { if (touch && !quiet && ![1, 3].includes(e.p.getPlayerState())) { quiet = true; say("Tap the video to turn the sound on"); } continue; }
+    if (took >= 1.5) { if (touch && !quiet && attempt > 1 && ![1, 3].includes(e.p.getPlayerState())) { quiet = true; askTap(e, s, targetNow); } continue; }
     await sleep(200); if (!on()) return;
     const err = targetNow() - e.p.getCurrentTime(); window.lastJoin = { song: s.title, attempt, took, err };
     if (took < 1.2) { lead = Math.min(1, Math.max(0.05, lead + err * 0.5)); store.set("lead", lead); }
-    if (Math.abs(err) < 0.35) return;
+    if (Math.abs(err) < 0.35) break;
+  }
+  // Another app or the microphone may pause the song just after it began: start it again, and if that fails too, ask for a tap.
+  for (let i = 0, again = 0; touch && i < 16 && on(); i++) {
+    await sleep(500); if (!on() || [0, 1, 3].includes(e.p.getPlayerState())) continue;
+    if (++again > 2) return askTap(e, s, targetNow); e.p.seekTo(Math.max(0, targetNow() + lead), true); e.p.playVideo(); await sleep(700);
   }
 }
 
@@ -287,7 +302,7 @@ const mic = { want: false, rec: null, lang: "en-US", results: [], from: 0, cut: 
   words(i = 0) { return joinHeard(this.results.slice(this.from).map(p => (p[i] || p[0]).transcript)).split(/\s+/).filter(Boolean); },
   // Ignore what was said before the grab. A phrase that is still going on is kept, less the words it already had: people talk right up to the first sung word.
   mark() { const open = this.results.findIndex(p => !p.isFinal); this.from = android ? 0 : open < 0 ? this.results.length : open; this.cut = this.words().length; this.past = this.now = ""; },
-  stop() { this.want = false; if (this.rec) { const r = this.rec; this.rec = null; r.abort(); } } };
+  stop() { this.want = false; if (this.rec) { const r = this.rec; this.rec = null; this.closed = Promise.race([new Promise(done => r.addEventListener("end", done)), sleep(900)]); r.abort(); } } };
 if (!SR) { $("support").hidden = false; $("support").textContent = "This browser cannot recognise singing. Use Chrome on Android or a computer, or Safari on iPhone. Typing lines still works here."; }
 else if (!isSecureContext) { $("support").hidden = false; $("support").textContent = "The microphone only works on a secure (https) address. Typing lines still works here."; }
 
@@ -415,6 +430,8 @@ function shortlist(texts, word) {
       for (const [e, n] of wordsLike(h)) { const v = n * Math.log(1 + songs.length / e.songs.length); for (const s of e.songs) if (among.has(s) && !(mine.get(s) >= v)) mine.set(s, v); }
       for (const [s, v] of mine) { const g = got.get(s) || { s, score: 0, strong: 0 }; g.score += v; g.strong += strong; got.set(s, g); }
     }
+    const said = [...Match.tokens(t).slice(-24).map(Match.norm)], w0 = Match.norm(word); // a sung title and fame count here too, or the right song may never be fetched
+    for (const [s, g] of got) { g.score += 2 * s.fame / 1e6; if (heard.has((s.titleWords ||= Match.tokens(s.title).map(Match.norm))[0])) { const n = Match.titleSung(s, said, w0); if (n) { g.score += 4 * n; g.strong = Math.max(2, g.strong); } } }
     for (const [s, g] of got) if (!(best.get(s)?.score >= g.score)) best.set(s, g);
   }
   return best;
@@ -432,7 +449,7 @@ function preload(w) {
 async function enoughReady(list) {
   const t0 = performance.now();
   while (list.some(e => !e.settled)) {
-    if (performance.now() - t0 > 4000 && list.filter(e => e.ok).length >= Math.min(touch ? 2 : 3, list.length)) return;
+    if (performance.now() - t0 > 4000 && (touch || list.filter(e => e.ok).length >= Math.min(3, list.length))) return; // a phone that refuses to start videos by itself would wait for nothing
     await sleep(80);
   }
 }
@@ -447,7 +464,7 @@ function fitWord() {
 function ui(msg, buttons) {
   const g = $("game"), p = G.phase, m = p === "playing" && G.won; g.dataset.phase = p === "over" && G.named ? "playing" : p; // the example uses the same layout as a win
   if (G.team) g.dataset.team = G.team; else delete g.dataset.team; delete g.dataset.win;
-  $("msg").textContent = msg; $("ctl").replaceChildren(...buttons);
+  $("msg").textContent = msg; $("ctl").replaceChildren(...(G.tap && (p === "playing" || p === "over") ? [G.tap] : []), ...buttons);
   const sung = (p === "playing" || p === "over") && PHASE_SONG(); $("song").hidden = !sung; if (sung) { const b = document.createElement("b"); b.textContent = sung.title; $("song").replaceChildren(b, sung.artist); }
   $("prize").hidden = !(p === "playing" && hipster() && G.prize); if (!$("prize").hidden) { $("prize").textContent = G.prize.name; $("prize").dataset.points = G.prize.points; }
   $("ask").hidden = p !== "ask";
@@ -455,7 +472,7 @@ function ui(msg, buttons) {
   $("tune").hidden = !(host && m && !locked[m.song.yt]);
   if (!$("tune").hidden) $("tuneText").textContent = `Not in time? Drag the video to where “${m.song.lines[m.line].text}” starts.`;
   for (const t of ["A", "B"]) { const d = $("t" + t); d.querySelector(".n").textContent = teamName(t); d.querySelector(".score").textContent = G.score[t]; $("zone" + t).firstChild.textContent = teamName(t); }
-  showHint(); fitWord(); if ($("stage").classList.contains("show")) placeStage();
+  showRate(); showHint(); fitWord(); if ($("stage").classList.contains("show")) placeStage();
 }
 const PHASE_SONG = () => G.won ? G.won.song : G.named;
 addEventListener("resize", () => { if (!$("game").hidden) fitWord(); });
@@ -480,7 +497,7 @@ let wake = null;
 async function stayAwake() { try { wake = await navigator.wakeLock?.request("screen"); } catch {} }
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && !$("game").hidden) stayAwake(); });
 async function newRound() {
-  if (G.phase === "grab") logRound("skipped"); G.shown = 0; G.logged = false; G.said = {};
+  if (G.phase === "grab") logRound("skipped"); flushPair(); G.heardWin = null; G.rated = false; G.shown = 0; G.logged = false; G.said = {};
   clearInterval(timer); stopAll(); G.phase = "loading"; G.won = G.named = G.prize = null; G.cheered = false; G.team = null; G.tried = []; G.song = null; G.hints = 0; G.hinted = null; G.last = null; G.looked = new Set(); G.want = []; G.extra = 0; G.paused = null; release(); G.round++; G.word = G.next || pickWord(); G.next = ""; G.used.add(G.word);
   $("word").textContent = ""; $("heard").textContent = ""; ui("Finding the next word…", []); if (!touch) mic.start(langFor(G.word)); const w = G.word;
   await Promise.race([Promise.all(candidates(w).slice(0, PRELOAD).map(s => ensure(s, true))), sleep(8000)]); if (G.word !== w || G.phase !== "loading") return;
@@ -501,10 +518,10 @@ function showHint() {
   for (const el of [$("hint"), $("hint2")]) { el.hidden = !on; if (on) { const b = document.createElement("b"); b.textContent = G.hints > 1 ? s.title : s.artist; el.replaceChildren(G.hints > 1 ? s.artist : "There is one by", b); } }
 }
 function grab(t) {
-  G.phase = "sing"; G.team = t; G.tried.push(t); G.last = null; mic.mark(); $("heard").textContent = "";
+  G.phase = "sing"; G.team = t; G.tried.push(t); G.last = G.likely = null; clearTimeout(G.settle); mic.mark(); $("heard").textContent = "";
   ui(teamName(t) + ", sing it!", [btn(touch ? "Correct" : "Correct, song not in the list", () => win(null), "P"), btn("Wrong", miss, "X")]);
-  clock(Math.max(4, +$("secs").value || 10), () => { // a song that was just heard may still be on its way
-    if (G.looking) setTimeout(() => { if (G.phase === "sing" && G.team === t) miss(); }, 1200); else miss(); });
+  clock(Math.max(4, +$("secs").value || 10), () => { // a song that was just heard, or its last words, may still be on their way
+    if (G.likely?.()) return; if (G.looking || (G.last && performance.now() - G.last.at < 1500)) setTimeout(() => { if (G.phase === "sing" && G.team === t && !G.likely?.()) miss(); }, 1200); else miss(); });
 }
 function miss() { if (G.phase !== "sing") return; const o = other(G.team); if (!G.tried.includes(o)) { addHint(); return grab(o); } // the second team gets a hint
   clearInterval(timer); mic.stop(); logRound("missed"); G.phase = "over"; G.team = null; overUi("Nobody got it."); playExample().then(planNext); }
@@ -533,10 +550,16 @@ function hear(texts, typed, at = performance.now()) {
   G.want = top.slice(0, G.paused === texts[0] ? 10 : 6).map(x => x.s).filter(s => !s.ready); G.most = G.phase === "grab" ? 4 : ([0, 0, 2, 5, 9][top[0]?.strong] ?? 14) + G.extra; lookNext();
   clearTimeout(G.pause); // the singer stopped for a moment: ask for a few more
   if (!m && rank && G.phase === "sing" && G.paused !== texts[0] && G.extra < 15) G.pause = setTimeout(() => { if (G.phase !== "sing" || G.last?.texts !== texts) return; G.paused = texts[0]; G.extra += 5; hear(texts, typed, at); }, 350);
+  // A short phrase that fits one song best counts once the singer stops for a moment or the time is up.
+  clearTimeout(G.settle); const short = !m && G.phase === "sing" && all.filter(x => x.likely).sort((a, b) => b.top.total - a.top.total)[0]; G.likely = null;
+  if (short) {
+    const { round, team } = G, take = () => { if (G.phase !== "sing" || G.round !== round || G.team !== team || G.likely !== take) return false; G.heardWin = { ...short, typed }; win(short.top, (typed ? 0 : micDelay + short.top.lag * 0.35) + (performance.now() - at) / 1000, typed); return true; };
+    G.likely = take; G.settle = setTimeout(function wait() { if (G.looking && performance.now() - at < 2500) G.settle = setTimeout(wait, 150); else take(); }, typed ? 0 : Math.max(150, 900 - age));
+  }
   if (m && age < 1500 && top.some(x => x.s.fetching && x.score >= (rank.get(m.top.song)?.score || 0))) return; // one of them fits at least as well: wait for it
   if (!m) warm(all[0].ranked);
-  if (m && !typed) sendPair(m.top, m.text);
-  if (m) win(m.top, (typed ? 0 : micDelay + m.top.lag * 0.35) + age / 1000, typed); else if (typed) $("heard").textContent = G.looking ? "Looking for it…" : "No match. Type a few more words of the line.";
+  if (m) G.heardWin = { ...m, typed };
+  if (m) win(m.top, (typed ? 0 : micDelay + m.top.lag * 0.35) + age / 1000, typed); else if (typed && !short) $("heard").textContent = G.looking ? "Looking for it…" : "No match. Type a few more words of the line.";
 }
 G.looking = 0; G.looked = new Set(); G.want = []; G.extra = 0;
 function lookNext() {
@@ -559,13 +582,36 @@ async function win(m, delay, typed) {
   if (!m && hipster()) return askSong(); logRound(m ? "song" : "other", m?.song);
   const at = performance.now(); clearInterval(timer); mic.stop(); G.phase = "playing"; G.won = m; G.prize = m && hipster() ? Rarity.tier(popOf(m.song), !isStarter(m.song) && Match.isBg(m.song.title + m.song.artist)) : { points: 1 };
   if (G.team) award(G.team); else showWin();
-  planNext(); if (!m) return;
+  planNext(); if (m) await playFrom(m, delay, typed, at);
+}
+async function playFrom(m, delay, typed, at = performance.now()) {
   G.shift = 0; G.typed = typed; G.song = m.song;
   G.base = offsetOf(m.song);
   G.now = () => m.time + G.base + delay + G.shift + (performance.now() - at) / 1000; // where the singer should be
-  if (!await joinAt(m.song, () => G.now()) && G.phase === "playing") $("heard").textContent = "The video would not play, but the point counts.";
+  if (!await joinAt(m.song, () => G.now()) && G.phase === "playing" && G.won === m) $("heard").textContent = "The video would not play, but the point counts.";
 }
 function award(t) { G.team = t; G.score[t] += G.prize.points; showWin(); }
+// Under the song: was it the right one? If not, the players pick theirs from the runners-up or say that it was another.
+function showRate() {
+  const on = G.phase === "playing" && G.team && G.won && G.heardWin; $("rate").hidden = !on; if (!on) return;
+  if (G.rated) return $("rate").replaceChildren("Thanks!");
+  $("rate").replaceChildren("Right song?", btn("👍 Yes", () => { G.rated = true; sendRate(true); flushPair(); showRate(); }), btn("👎 No, another", otherSong));
+}
+function flushPair() { const h = G.heardWin; if (h && !h.typed && !h.sent) { h.sent = true; sendPair(h.top, h.text); } } // not sent when the players said it was the wrong song
+function sendRate(right, song) {
+  const h = G.heardWin; if (!h || !isStarter(h.top.song)) return; const text = shareHeard && !h.typed ? lettersOnly(h.text) : "";
+  send({ type: "rate", word: G.word, song: h.top.song.yt, right, instead: song && isStarter(song) ? song.yt : null, text: text.split(" ").length >= 3 ? text : null });
+}
+function otherSong() {
+  const h = G.heardWin, team = G.team; if (G.phase !== "playing" || !G.won || !h) return;
+  G.rated = true; G.score[team] -= G.prize.points; stopAll(); G.won = G.named = null; $("heard").textContent = ""; h.sent = true;
+  const seen = new Set([h.top.song.title.toLowerCase()]), close = h.ranked.filter(r => r.song !== h.top.song && r.hits >= 2 && r.score >= h.top.score - 2 && !r.song.blocked && !seen.has(r.song.title.toLowerCase()) && seen.add(r.song.title.toLowerCase())).slice(0, 3);
+  const leave = (song, next) => () => { if (G.won || G.team !== team) return; sendRate(false, song); G.heardWin = null; next(); };
+  ui("Which song was it?", [
+    ...close.map(r => btn(`${r.song.title}, ${r.song.artist}`, leave(r.song, () => { if (!h.typed) sendPair(r, h.text); G.won = r; G.prize = hipster() ? Rarity.tier(popOf(r.song), !isStarter(r.song) && Match.isBg(r.song.title + r.song.artist)) : { points: 1 }; award(team); playFrom(r, 0, true); }), "", "pick")),
+    btn("Another song", leave(null, () => { if (hipster()) return askSong(); G.prize = { points: 1 }; award(team); }), "", "pick"),
+    btn("No song, take the point back", leave(null, () => { mic.start(langFor(G.word)); G.phase = "sing"; miss(); }))]);
+}
 const goal = () => Math.max(1, +$("goal").value || GOALS[mode]);
 // Hipster mode, song not in the list: name it and look up how rare it is.
 function askSong() {
@@ -619,7 +665,7 @@ $("perfect").onclick = () => {
   showWin(); $("heard").textContent = `Timing locked for ${s.title}.`;
 };
 $("unlock").onclick = () => { locked = {}; micLocked = false; store.set("locked", locked); store.set("micLocked", false); renderSongs(); };
-function quit() { logGame(false); clearInterval(timer); mic.stop(); stopAll(); G.phase = "idle"; G.word = ""; wake?.release?.(); wake = null; $("game").hidden = true; $("setup").hidden = false; renderSongs(); }
+function quit() { flushPair(); G.heardWin = null; logGame(false); clearInterval(timer); mic.stop(); stopAll(); G.phase = "idle"; G.word = ""; wake?.release?.(); wake = null; $("game").hidden = true; $("setup").hidden = false; renderSongs(); }
 const GOALS = { classic: 10, hipster: 300 };
 function setup() { // show the chosen mode, pack and host switch
   document.querySelector(`[name=mode][value=${mode}]`).checked = true; $("host").checked = host;
@@ -671,6 +717,7 @@ function startGame() {
 $("typed").onsubmit = e => { e.preventDefault(); const v = $("line").value; $("line").value = ""; hear([v], true); };
 addEventListener("keydown", e => {
   if ($("game").hidden || e.target.tagName === "INPUT" || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return; const k = e.key.toLowerCase(), p = G.phase;
+  if (p === "playing" && G.team && !G.won && G.rated && !G.named && G.heardWin) return; // choosing which song it was
   if (p === "playing" && (k === "arrowleft" || k === "arrowright")) { e.preventDefault(); return nudge(k === "arrowleft" ? -0.25 : 0.25); }
   if (k === " " && p === "ready") { e.preventDefault(); reveal(); }
   else if (p === "grab" && k === "h") hint();

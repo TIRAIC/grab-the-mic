@@ -182,21 +182,36 @@
     const long = top.hits >= 5 && top.score >= 4 && top.hits >= 0.7 * Math.max(top.heardSpan, top.lyricSpan); // or a long piece fits, after some talking
     return most || long;
   }
-  // Several songs can share a line. The one whose title was sung is the likeliest.
-  function titleSung(song, heard) { const t = tokens(song.title || "").map(norm); return t.length > 1 && (" " + heard.map(norm).join(" ") + " ").includes(" " + t.join(" ") + " ") ? 1 : 0; }
-  // known: the singer was told which line to sing (mic check), so less proof is enough.
-  function findMatch(songs, text, word, known) {
-    const heard = tokens(text).slice(-24);
-    const ranked = songs.map(s => matchSong(s, heard, word)).filter(Boolean).sort((a, b) => b.score - a.score);
-    if (ranked.length > 1) {
-      const near = ranked.filter(r => r.score > ranked[0].score - 1), bonus = new Map(near.map(r => [r, r.score + titleSung(r.song, heard)]));
-      const best = near.reduce((x, y) => bonus.get(y) > bonus.get(x) ? y : x), rest = ranked.filter(r => r !== best);
-      ranked.splice(0, ranked.length, best, ...rest); best.lead = bonus.get(best) - Math.max(...rest.slice(0, near.length).map(r => bonus.get(r) ?? r.score));
-    }
-    const top = ranked[0], margin = top ? top.lead ?? top.score : 0;
-    const ok = !!top && (known ? top.hits >= 3 && top.strong >= 1 && top.score >= 2.1 : convincing(top, margin, heard.length));
-    return { ok, top: ok && !known ? usualPlace(top) : top, margin, ranked };
+  // Was the title sung? People mostly sing the line with the title. Titles of a single common word prove nothing.
+  function titleSung(song, heard, word) { // heard and word in their norm() form
+    const t = song.titleWords ||= tokens(song.title || "").map(norm); if (!t.length || (t.length < 3 && t.some(w => w.length < 3 || STOP.has(w))) || t.length < 2) return 0;
+    for (let i = 0; i + t.length <= heard.length; i++) if (t.every((w, k) => near(w, heard[i + k]))) return t.includes(word) ? 1.5 : 1;
+    return 0;
   }
-  const api = { STOP, isBg, tokens, parseLrc, pickRecord, timedWords, similar, hasWord, memorable, playable, bestLine, findMatch, norm, near };
+  const FAME = 1.2; // between songs that fit equally well, the better known one is the likelier: up to this much
+  // known: the singer was told which line to sing (mic check), so less proof is enough.
+  // ok: certain enough to start the song at once. likely: good enough once the singer stops, for a phrase of four or five words.
+  function findMatch(songs, text, word, known) {
+    const heard = tokens(text).slice(-24), said = heard.map(norm);
+    const ranked = songs.map(s => matchSong(s, heard, word)).filter(Boolean).sort((a, b) => b.score - a.score);
+    for (const r of ranked) { r.title = r.score > ranked[0].score - 2.5 ? titleSung(r.song, said, norm(word)) : 0; r.total = r.score + r.title + FAME * ((r.song.fame || 5e5) / 1e6) ** 2; }
+    if (!known) ranked.sort((a, b) => b.total - a.total);
+    const top = ranked[0], name = top && lineKey({ text: top.song.title || "" });
+    // Another version of the same song is no rival.
+    const rival = top && ranked.find(r => r !== top && !(lineKey({ text: r.song.title || "" }) === name && Math.abs(r.score - top.score) < 0.5));
+    const margin = !top ? 0 : rival ? Math.min(top.total - rival.total, top.score + top.title - rival.score - rival.title) : top.score, lead = !top ? 0 : rival ? top.total - rival.total : top.score;
+    const ok = !!top && (known ? top.hits >= 3 && top.strong >= 1 && top.score >= 2.1 : convincing(top, margin, heard.length));
+    const likely = !!top && !known && (ok || probable(top, lead, heard.length));
+    return { ok, likely, top: likely ? usualPlace(top) : top, margin, lead, ranked };
+  }
+  // A short phrase, four or five words: fewer words than convincing() wants, but this song fits clearly best. Measured with 5 words of well-known songs:
+  // the right song came up 67% of the time without this and about 86% with it; a wrong one about 1%, or 9% when the song sung is not in the list at all.
+  const LEAD = 0.6;
+  function probable(top, lead, heardWords) {
+    if (lead < LEAD) return false; const most = top.hits >= 0.6 * heardWords || top.hits >= 5;
+    if (top.title > 1) return most || (top.song.fame || 0) >= 7e5; // the round's word is in the title that was sung
+    return top.hits >= 4 && most && top.score >= 2.6;
+  }
+  const api = { STOP, isBg, tokens, parseLrc, pickRecord, timedWords, similar, hasWord, memorable, playable, bestLine, findMatch, titleSung, norm, near };
   if (typeof module !== "undefined") module.exports = api; else root.Match = api;
 })(this);
